@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import shutil
 import subprocess
@@ -22,8 +23,87 @@ from .config import (
     rmtree_safe,
     subprocess_env,
 )
+from .freefall import install_freefall, run_freefall_preflight
 
 TIER_ORDER = ("extra-high", "high", "medium", "low")
+
+DEFAULT_PLUGIN_CODEX_MAP: dict[str, dict[str, list[str]]] = {
+    "context-mode": {"skills": ["context-mode", "ctx-*"], "mcps": ["context-mode"]},
+    "caveman": {"skills": ["caveman", "caveman-*", "cavecrew", "megacave", "ultracave"], "mcps": []},
+    "superpowers": {
+        "skills": [
+            "superpowers",
+            "superpowers-*",
+            "using-superpowers",
+            "diagnosing-superpowers",
+            "brainstorming",
+            "dispatching-parallel-agents",
+            "executing-plans",
+            "finishing-a-development-branch",
+            "receiving-code-review",
+            "requesting-code-review",
+            "subagent-driven-development",
+            "systematic-debugging",
+            "test-driven-development",
+            "using-git-worktrees",
+            "verification-before-completion",
+            "writing-plans",
+            "writing-skills",
+        ],
+        "mcps": [],
+    },
+    "plannotator": {"skills": ["plannotator", "plannotator-*"], "mcps": []},
+    "figma": {"skills": ["figma", "figma-*"], "mcps": ["figma"]},
+    "instagram-agent": {"skills": ["instagram-agent", "instagram-*", "ig-*"], "mcps": []},
+    "youtube-agent-skill": {"skills": ["youtube-agent-skill", "youtube-*", "yt-*"], "mcps": []},
+}
+
+
+def resolve_plugin_equivalents(
+    target: str,
+    skills: list[dict[str, Any]],
+    mcps: list[dict[str, Any]],
+    lookup: dict[str, dict[str, Any]] | None = None,
+) -> tuple[set[str], set[str]]:
+    """Resolve a plugin name to installed standalone skill IDs and MCP server names."""
+    cat = lookup_catalog_entry(lookup, "plugin", target) if lookup is not None else None
+    codex_map = (
+        cat.get("codex_map")
+        if isinstance(cat, dict) and isinstance(cat.get("codex_map"), dict)
+        else {}
+    )
+    fallback = DEFAULT_PLUGIN_CODEX_MAP.get(target, {})
+
+    skill_patterns: list[str] = []
+    for src in (codex_map.get("skills"), fallback.get("skills"), [target, f"{target}-*"]):
+        if isinstance(src, list):
+            for pat in src:
+                s = str(pat).strip()
+                if s and s not in skill_patterns:
+                    skill_patterns.append(s)
+
+    mcp_candidates: list[str] = []
+    for src in (codex_map.get("mcps"), fallback.get("mcps"), [target]):
+        if isinstance(src, list):
+            for name in src:
+                s = str(name).strip()
+                if s and s not in mcp_candidates:
+                    mcp_candidates.append(s)
+
+    installed_skill_ids = [str(s["id"]) for s in skills]
+    installed_mcp_names = {str(m["name"]) for m in mcps}
+
+    matched_skills: set[str] = set()
+    for pat in skill_patterns:
+        if "*" in pat or "?" in pat:
+            for sid in installed_skill_ids:
+                if fnmatch.fnmatch(sid, pat):
+                    matched_skills.add(sid)
+        elif pat in installed_skill_ids:
+            matched_skills.add(pat)
+
+    matched_mcps: set[str] = {name for name in mcp_candidates if name in installed_mcp_names}
+    return matched_skills, matched_mcps
 
 
 def load_catalog(paths: AppPaths) -> list[dict[str, Any]]:
@@ -85,6 +165,7 @@ def enrich_catalog_for_agent(
             plugin_by_name[short] = p
     skill_by_id = {s["id"]: s for s in skills}
     mcp_by_name = {m["name"]: m for m in mcps}
+    lookup = build_catalog_lookup(catalog)
 
     enriched: list[dict[str, Any]] = []
     for entry in catalog:
@@ -101,9 +182,13 @@ def enrich_catalog_for_agent(
                 if pid in plugin_by_name:
                     found = True
                     enabled = bool(plugin_by_name[pid].get("enabled"))
-                elif not adapter.supports_plugins and pid in skill_by_id:
-                    found = True
-                    enabled = bool(skill_by_id[pid].get("enabled"))
+                elif not adapter.supports_plugins:
+                    eq_skills, eq_mcps = resolve_plugin_equivalents(pid, skills, mcps, lookup)
+                    if eq_skills or eq_mcps:
+                        found = True
+                        enabled = any(bool(skill_by_id[s].get("enabled")) for s in eq_skills) or any(
+                            bool(mcp_by_name[m].get("enabled")) for m in eq_mcps
+                        )
             elif kind == "mcp":
                 if pid in mcp_by_name:
                     found = True
@@ -124,17 +209,18 @@ def enrich_catalog_for_agent(
             else:
                 missing_list.append(pid)
 
-        enriched.append(
-            {
-                **entry,
-                "installed": len(provides) > 0 and len(missing_list) == 0,
-                "partially_installed": len(installed_list) > 0 and len(missing_list) > 0,
-                "enabled": any_enabled,
-                "installed_provides": installed_list,
-                "missing_provides": missing_list,
-                "installable": entry.get("install_method") != "manual",
-            }
-        )
+        item_payload: dict[str, Any] = {
+            **entry,
+            "installed": len(provides) > 0 and len(missing_list) == 0,
+            "partially_installed": len(installed_list) > 0 and len(missing_list) > 0,
+            "enabled": any_enabled,
+            "installed_provides": installed_list,
+            "missing_provides": missing_list,
+            "installable": entry.get("install_method") != "manual",
+        }
+        if entry.get("install_method") == "freefall-release":
+            item_payload["preflight"] = run_freefall_preflight(home=adapter.paths.home)
+        enriched.append(item_payload)
     return enriched
 
 
@@ -289,16 +375,36 @@ def _install_plugin_for_adapter(
         log_fn("ok", f"Installed Claude plugin {plugin_name} ({'enabled' if enable else 'disabled'})")
         return
 
-    # Codex has no plugin registry: extract skills/* into skills-disabled/
+    # Codex has no plugin registry: configure mapped MCP (if defined) and extract pure skills
+    configured_mcp = False
+    codex_map = entry.get("codex_map") if isinstance(entry.get("codex_map"), dict) else {}
+    mcp_cfg = codex_map.get("mcp_config")
+    mcp_names = codex_map.get("mcps") or []
+    if isinstance(mcp_cfg, dict) and mcp_names and adapter.supports_mcps:
+        for mcp_name in mcp_names:
+            res = adapter.add_mcp_disabled(str(mcp_name), dict(mcp_cfg))
+            if enable and res.get("added"):
+                adapter.toggle_mcp(str(mcp_name), True)
+            log_fn(
+                "ok",
+                f"Configured Codex MCP server {mcp_name} ({'enabled' if enable else 'disabled'})",
+            )
+            configured_mcp = True
+
     skills_src = target / "skills"
     if skills_src.is_dir():
         copied = 0
         for child in sorted(skills_src.iterdir()):
-            if child.is_dir() and not child.name.startswith("."):
+            if child.is_dir() and not child.name.startswith(".") and (child / "SKILL.md").is_file():
                 _copy_skill_to_adapter(child, adapter, child.name, enable, log_fn)
                 copied += 1
-        if copied:
+        if copied or configured_mcp:
             return
+    if configured_mcp:
+        return
+    if (target / "SKILL.md").is_file():
+        _copy_skill_to_adapter(target, adapter, plugin_name, enable, log_fn)
+        return
     _copy_skill_to_adapter(target, adapter, plugin_name, enable, log_fn)
 
 
@@ -319,6 +425,9 @@ def install_catalog_entry(
         msg = str(entry.get("instructions") or f"Manual install required: {repo}")
         log_fn("warn", msg)
         return {"id": cid, "status": "manual", "message": msg}
+
+    if method == "freefall-release":
+        return install_freefall(adapter, log_fn, enable=enable)
 
     if method in ("mcp-stdio", "mcp-http"):
         mcp_name = str(entry.get("mcp_name") or cid)

@@ -56,6 +56,7 @@ Lightweight, zero-dependency local control panel for managing **skills**, **plug
 | `Trend Research` | `last30days`, `Apify MCP`, `Anything→NotebookLM` |
 | `E-Commerce & Ads` | `eCommerce-Skills`, `claude-ads` |
 | `Automation & Meta` | `n8n Skills`, `find-skills`, `skills`, `CLI-Anything` |
+| `Desktop Control` | `context-mode`, `caveman`, `freefall` MCP (disabled in all other presets) |
 
 ## Quickstart (Linux / macOS)
 
@@ -117,6 +118,7 @@ install.ps1            Windows installer creating `asm.cmd` & `agy-manager.cmd` 
 server.py              Loopback HTTP API & SSE job streamer
 core/
   config.py            Platform paths (XDG / AppData), atomic I/O, safe FS helpers
+  freefall.py          OS-aware Freefall preflight, SHA256SUMS verifier & installer
   launcher.py          Cross-platform server lifecycle & app-mode browser launcher
   skills.py            SKILL.md frontmatter parser & safe skill toggling
   toml_editor.py       Comment-preserving TOML editor for Codex config.toml
@@ -129,7 +131,7 @@ core/
     claude.py          Anthropic Claude Code adapter
 data/
   catalog.json         Curated skills/plugins/MCPs (Extra High / High / Medium / Low)
-  presets.json         14 built-in composable presets
+  presets.json         15 built-in composable presets
   sources.json         Tracked update sources
 docs/screenshots/      UI screenshots embedded in README
 static/                Vanilla HTML/CSS/JS frontend

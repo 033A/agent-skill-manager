@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -22,8 +23,15 @@ if str(ROOT) not in sys.path:
 from core.adapters import AntigravityAdapter, ClaudeAdapter, CodexAdapter, list_agent_summaries
 from core.catalog import build_catalog_lookup, enrich_catalog_for_agent, load_catalog, lookup_catalog_entry
 from core.config import AppPaths, atomic_write_json, default_paths, find_bin, rmtree_safe
+from core.freefall import (
+    install_freefall,
+    parse_sha256sums,
+    run_freefall_preflight,
+    verify_file_sha256,
+)
 from core.launcher import find_windows_browser, open_browser
 from core.presets import (
+    annotate_presets_missing,
     apply_presets,
     compute_preset_union,
     create_preset,
@@ -32,6 +40,7 @@ from core.presets import (
     load_presets,
     update_preset,
 )
+from core.sync import apply_skill_sync, preview_skill_sync
 from core.toml_editor import parse_codex_mcps, set_codex_mcp_enabled, upsert_codex_mcp_server
 from server import create_server
 
@@ -287,6 +296,7 @@ class TestPresetsAndCatalog(BaseIsolatedTestCase):
             "trend-research",
             "ecommerce-ads",
             "automation-meta",
+            "desktop-control",
         }
         self.assertEqual({p["id"] for p in presets}, expected_ids)
 
@@ -441,7 +451,12 @@ class TestHttpServer(BaseIsolatedTestCase):
 
             state = get_json("/api/state?agent=claude")
             self.assertEqual(state["agent"], "claude")
-            self.assertEqual(len(state["presets"]), 14)
+            self.assertEqual(len(state["presets"]), 15)
+
+            pf = get_json("/api/preflight/freefall")
+            self.assertIn(pf["platform"], ("linux", "windows", "macos"))
+            self.assertIn("checks", pf)
+            self.assertIn("notes", pf)
 
             cat = get_json("/api/catalog?agent=claude")
             self.assertGreaterEqual(len(cat["items"]), 30)
@@ -449,6 +464,34 @@ class TestHttpServer(BaseIsolatedTestCase):
             preview = post_json("/api/presets/preview", {"agent": "claude", "ids": ["ui-polish", "reels-marketing"]})
             self.assertEqual(preview["preset_ids"], ["ui-polish", "reels-marketing"])
             self.assertIn("design-taste-frontend", preview["skills"])
+
+            # Sync preview & apply endpoints
+            sync_prev = post_json(
+                "/api/sync/preview",
+                {
+                    "source_agent": "claude",
+                    "target_agents": ["codex"],
+                    "include_plugin_skills": True,
+                    "dest_state": "disabled",
+                    "mode": "copy",
+                },
+            )
+            self.assertEqual(sync_prev["source_agent"], "claude")
+            self.assertGreaterEqual(sync_prev["totals"]["to_add"], 1)
+
+            sync_apply = post_json(
+                "/api/sync/apply",
+                {
+                    "agent": "claude",
+                    "source_agent": "claude",
+                    "target_agents": ["codex"],
+                    "include_plugin_skills": True,
+                    "dest_state": "disabled",
+                    "mode": "copy",
+                },
+            )
+            self.assertEqual(sync_apply["result"]["totals"]["errors"], 0)
+            self.assertGreaterEqual(sync_apply["result"]["totals"]["added"], 1)
 
             # Origin block check
             bad_req = urllib.request.Request(
@@ -632,6 +675,465 @@ class TestWindowsSupport(BaseIsolatedTestCase):
                 self.assertEqual(mode, "webbrowser")
                 mock_popen.assert_not_called()
                 mock_wb.assert_called_once_with(url)
+
+
+class TestFreefallDesktopControl(BaseIsolatedTestCase):
+    def test_catalog_and_presets_exclude_cua_driver_and_isolate_freefall(self) -> None:
+        catalog = json.loads((ROOT / "data" / "catalog.json").read_text(encoding="utf-8"))
+        presets = json.loads((ROOT / "data" / "presets.json").read_text(encoding="utf-8"))
+        sources = json.loads((ROOT / "data" / "sources.json").read_text(encoding="utf-8"))
+
+        # Ensure cua-driver is strictly excluded
+        for blob in (catalog, presets, sources):
+            self.assertNotIn("cua-driver", json.dumps(blob).lower())
+
+        ff = next(c for c in catalog if c["id"] == "freefall")
+        self.assertEqual(ff["tier"], "medium")
+        self.assertEqual(ff["category"], "Desktop Control")
+        self.assertEqual(ff["kind"], "mcp")
+        self.assertEqual(ff["repo"], "https://github.com/walidboulanouar/freefall")
+        self.assertEqual(ff["mcp_config"]["args"], ["mcp"])
+        self.assertEqual(set(ff["agents"]), {"antigravity", "codex", "claude"})
+
+        dc = next(p for p in presets if p["id"] == "desktop-control")
+        self.assertEqual(dc["name"], "Desktop Control")
+        self.assertEqual(sorted(dc["plugins"]), ["caveman", "context-mode"])
+        self.assertEqual(dc["skills"], [])
+        self.assertEqual(dc["mcps"], ["freefall"])
+
+        for p in presets:
+            if p["id"] != "desktop-control":
+                self.assertNotIn("freefall", p.get("mcps", []), f"{p['id']} must leave freefall disabled")
+
+    def test_desktop_control_preset_toggle_disables_freefall_on_switch(self) -> None:
+        self.paths.claude_dir.mkdir(parents=True)
+        _write_plugin(self.paths.claude_dir / "plugins", "context-mode", "Ctx", ["ctx"])
+        _write_plugin(self.paths.claude_dir / "plugins", "caveman", "Terse", ["caveman"])
+        _write_plugin(self.paths.claude_dir / "plugins", "superpowers", "Workflow", ["tdd"])
+        self.paths.claude_settings_file.write_text(
+            json.dumps({"enabledPlugins": {"context-mode": True, "caveman": False, "superpowers": False}}),
+            encoding="utf-8",
+        )
+        self.paths.claude_json_file.write_text(
+            json.dumps({"mcpServers": {}}),
+            encoding="utf-8",
+        )
+        adapter = ClaudeAdapter(self.paths)
+        adapter.add_mcp_disabled("freefall", {"command": "freefall", "args": ["mcp"]})
+
+        # Apply Desktop Control -> freefall enabled
+        res_dc = apply_presets(["desktop-control"], adapter, self.paths)
+        self.assertEqual(res_dc["errors"], [])
+        mcps = {m["name"]: m["enabled"] for m in adapter.list_mcps()}
+        self.assertTrue(mcps["freefall"])
+        plugins = {p["name"]: p["enabled"] for p in adapter.list_plugins()}
+        self.assertTrue(plugins["context-mode"])
+        self.assertTrue(plugins["caveman"])
+
+        # Switch to Coding -> freefall disabled
+        apply_presets(["coding"], adapter, self.paths)
+        mcps = {m["name"]: m["enabled"] for m in adapter.list_mcps()}
+        self.assertFalse(mcps["freefall"])
+
+        # Re-enable Desktop Control, then switch to Minimal -> freefall disabled
+        apply_presets(["desktop-control"], adapter, self.paths)
+        self.assertTrue({m["name"]: m["enabled"] for m in adapter.list_mcps()}["freefall"])
+        apply_presets(["minimal"], adapter, self.paths)
+        self.assertFalse({m["name"]: m["enabled"] for m in adapter.list_mcps()}["freefall"])
+
+    def test_preflight_linux_wayland_fedora_kde(self) -> None:
+        os_rel = 'ID=fedora\nPRETTY_NAME="Fedora Linux 45 (KDE Plasma Desktop Edition)"\n'
+        env = {
+            "XDG_SESSION_TYPE": "wayland",
+            "XDG_CURRENT_DESKTOP": "KDE",
+            "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
+        }
+        present = {
+            "/usr/libexec/xdg-desktop-portal",
+            "/usr/libexec/xdg-desktop-portal-kde",
+            "/usr/bin/pipewire",
+            "/usr/libexec/at-spi-bus-launcher",
+            "/usr/bin/fusermount3",
+        }
+        with (
+            mock.patch("core.freefall._path_exists", side_effect=lambda p: p in present),
+            mock.patch("core.freefall._which", return_value=None),
+            mock.patch("core.freefall._check_ldconfig_lib", return_value=True),
+            mock.patch("core.freefall.find_freefall_binary", return_value="/usr/local/bin/freefall"),
+        ):
+            pf = run_freefall_preflight(
+                home=self.home,
+                platform_name="linux",
+                machine="x86_64",
+                env=env,
+                os_release_text=os_rel,
+            )
+        self.assertEqual(pf["status"], "ready")
+        self.assertTrue(pf["ready"])
+        self.assertEqual(pf["session_type"], "wayland")
+        joined_notes = " ".join(pf["notes"])
+        self.assertIn("ScreenCast picker", joined_notes)
+        self.assertIn("password-manager", joined_notes.lower())
+        self.assertIn("freefall stop", joined_notes)
+        self.assertIn("SIGUSR1", joined_notes)
+        self.assertIn("double-Esc", joined_notes)
+
+        # Missing portal-kde, pipewire, at-spi, and libfuse.so.2
+        with (
+            mock.patch("core.freefall._path_exists", return_value=False),
+            mock.patch("core.freefall._which", return_value=None),
+            mock.patch("core.freefall._check_ldconfig_lib", return_value=False),
+            mock.patch("core.freefall.find_freefall_binary", return_value=None),
+        ):
+            pf_miss = run_freefall_preflight(
+                home=self.home,
+                platform_name="linux",
+                machine="x86_64",
+                env={"XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "KDE"},
+                os_release_text=os_rel,
+            )
+        self.assertEqual(pf_miss["status"], "missing_deps")
+        self.assertFalse(pf_miss["ready"])
+        by_id = {c["id"]: c for c in pf_miss["checks"]}
+        self.assertIn("sudo dnf install -y", by_id["portal"]["install_cmd"])
+        self.assertIn("xdg-desktop-portal-kde", by_id["portal"]["install_cmd"])
+        self.assertEqual(by_id["pipewire"]["install_cmd"], "sudo dnf install -y pipewire")
+        self.assertEqual(by_id["at-spi"]["install_cmd"], "sudo dnf install -y at-spi2-core")
+        self.assertIn("fuse-libs", by_id["fuse"]["install_cmd"])
+        self.assertIn("--appimage-extract", by_id["fuse"]["detail"])
+
+    def test_preflight_linux_x11_ubuntu_and_arch(self) -> None:
+        ubuntu_rel = 'ID=ubuntu\nID_LIKE=debian\nPRETTY_NAME="Ubuntu 24.04"\n'
+        arch_rel = 'ID=arch\nPRETTY_NAME="Arch Linux"\n'
+        with (
+            mock.patch("core.freefall._path_exists", return_value=False),
+            mock.patch("core.freefall._which", return_value=None),
+            mock.patch("core.freefall._check_ldconfig_lib", return_value=False),
+            mock.patch("core.freefall.find_freefall_binary", return_value=None),
+        ):
+            pf_ub = run_freefall_preflight(
+                home=self.home,
+                platform_name="linux",
+                machine="x86_64",
+                env={"XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "GNOME"},
+                os_release_text=ubuntu_rel,
+            )
+            pf_arch = run_freefall_preflight(
+                home=self.home,
+                platform_name="linux",
+                machine="x86_64",
+                env={"XDG_SESSION_TYPE": "x11", "XDG_CURRENT_DESKTOP": "KDE"},
+                os_release_text=arch_rel,
+            )
+        self.assertEqual(pf_ub["session_type"], "x11")
+        self.assertIn("X11", " ".join(pf_ub["notes"]))
+        ub_by_id = {c["id"]: c for c in pf_ub["checks"]}
+        self.assertIn("sudo apt install -y", ub_by_id["portal"]["install_cmd"])
+        self.assertIn("xdg-desktop-portal-gnome", ub_by_id["portal"]["install_cmd"])
+        self.assertEqual(ub_by_id["fuse"]["install_cmd"], "sudo apt install -y libfuse2t64")
+
+        arch_by_id = {c["id"]: c for c in pf_arch["checks"]}
+        self.assertIn("sudo pacman -S --needed", arch_by_id["portal"]["install_cmd"])
+        self.assertEqual(arch_by_id["fuse"]["install_cmd"], "sudo pacman -S --needed fuse2")
+
+    def test_preflight_windows_and_macos(self) -> None:
+        win_exe = r"C:\Users\demo\AppData\Local\Programs\Freefall\freefall.exe"
+        win_env = {"LOCALAPPDATA": r"C:\Users\demo\AppData\Local", "ProgramFiles": r"C:\Program Files"}
+        with (
+            mock.patch("core.freefall._which", return_value=None),
+            mock.patch("core.freefall._is_file", side_effect=lambda p: p == win_exe),
+            mock.patch("core.freefall._windows_build_number", return_value=22631),
+        ):
+            pf_win = run_freefall_preflight(home=self.home, platform_name="win32", machine="AMD64", env=win_env)
+        self.assertEqual(pf_win["status"], "ready")
+        self.assertEqual(pf_win["binary"], win_exe)
+        self.assertIn("SmartScreen", " ".join(pf_win["notes"]))
+        self.assertIn("UI Automation", " ".join(pf_win["notes"]))
+
+        with (
+            mock.patch("core.freefall._which", return_value=None),
+            mock.patch("core.freefall._is_file", return_value=False),
+            mock.patch("core.freefall._windows_build_number", return_value=17763),
+        ):
+            pf_old = run_freefall_preflight(home=self.home, platform_name="win32", machine="AMD64", env=win_env)
+        self.assertEqual(pf_old["status"], "missing_deps")
+        self.assertEqual({c["id"]: c for c in pf_old["checks"]}["wgc"]["status"], "missing")
+
+        with (
+            mock.patch("core.freefall._which", return_value=None),
+            mock.patch("core.freefall._is_file", return_value=False),
+        ):
+            pf_mac = run_freefall_preflight(home=self.home, platform_name="darwin", machine="arm64", env={})
+            pf_intel = run_freefall_preflight(home=self.home, platform_name="darwin", machine="x86_64", env={})
+        self.assertTrue(pf_mac["ready"])
+        mac_notes = " ".join(pf_mac["notes"])
+        for perm in ("Screen Recording", "Accessibility", "Microphone"):
+            self.assertIn(perm, mac_notes)
+        self.assertFalse(pf_intel["ready"])
+        self.assertEqual({c["id"]: c for c in pf_intel["checks"]}["arch"]["status"], "missing")
+
+    def test_sha256sums_verification_and_install_configures_disabled_mcp(self) -> None:
+        payload = b"fake-freefall-appimage-binary"
+        good_sha = hashlib.sha256(payload).hexdigest()
+        sums = parse_sha256sums(f"{good_sha}  Freefall-linux-x86_64.AppImage\n# comment\n")
+        self.assertEqual(sums["Freefall-linux-x86_64.AppImage"], good_sha)
+
+        sample = self.home / "Freefall-linux-x86_64.AppImage"
+        sample.write_bytes(payload)
+        self.assertEqual(verify_file_sha256(sample, good_sha), good_sha)
+        with self.assertRaises(RuntimeError):
+            verify_file_sha256(sample, "0" * 64)
+
+        self.paths.claude_dir.mkdir(parents=True)
+        self.paths.claude_json_file.write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
+        adapter = ClaudeAdapter(self.paths)
+        logs: list[tuple[str, str]] = []
+
+        def fake_download(url: str, dest: Path, timeout: int = 180) -> None:
+            if dest.name == "SHA256SUMS":
+                dest.write_text(f"{good_sha}  Freefall-linux-x86_64.AppImage\n", encoding="utf-8")
+            else:
+                dest.write_bytes(payload)
+
+        fake_release = {
+            "tag": "v0.9.0",
+            "assets": {
+                "SHA256SUMS": "https://github.com/walidboulanouar/freefall/releases/download/v0.9.0/SHA256SUMS",
+                "Freefall-linux-x86_64.AppImage": "https://github.com/walidboulanouar/freefall/releases/download/v0.9.0/Freefall-linux-x86_64.AppImage",
+            },
+        }
+        fake_preflight = {
+            "platform": "linux",
+            "arch": "x86_64",
+            "session_type": "wayland",
+            "desktop": "KDE",
+            "distro": {"id": "fedora", "name": "Fedora", "pkg_manager": "dnf"},
+            "binary": None,
+            "status": "warning",
+            "ready": True,
+            "stop_hint": "freefall stop",
+            "checks": [{"id": "fuse", "label": "FUSE", "status": "ok", "detail": "ok", "install_cmd": ""}],
+            "notes": ["note"],
+        }
+
+        with (
+            mock.patch("core.freefall.run_freefall_preflight", return_value=fake_preflight),
+            mock.patch("core.freefall.find_freefall_binary", return_value=None),
+            mock.patch("core.freefall.fetch_latest_freefall_release", return_value=fake_release),
+            mock.patch("core.freefall._download_to_file", side_effect=fake_download),
+        ):
+            res = install_freefall(adapter, lambda lvl, msg: logs.append((lvl, msg)), enable=False)
+
+        self.assertEqual(res["status"], "installed")
+        self.assertEqual(res["tag"], "v0.9.0")
+        expected_bin = str(self.home / ".local" / "bin" / "freefall")
+        self.assertEqual(res["binary"], expected_bin)
+        self.assertTrue(Path(expected_bin).is_file())
+        mcps = {m["name"]: m for m in adapter.list_mcps()}
+        self.assertIn("freefall", mcps)
+        self.assertFalse(mcps["freefall"]["enabled"])
+        self.assertEqual(mcps["freefall"]["target"], expected_bin)
+        self.assertEqual(mcps["freefall"]["args"], ["mcp"])
+        self.assertFalse(any("sudo dnf" in m and "Running" in m for _, m in logs))
+
+
+class TestCodexPresetResolution(BaseIsolatedTestCase):
+    def test_minimal_coding_and_reels_map_plugins_to_codex_skills_and_mcps(self) -> None:
+        agents_skills = self.paths.agents_dir / "skills"
+        agents_skills.mkdir(parents=True)
+        # Equivalent skills for caveman, superpowers, and instagram-agent
+        _write_skill(agents_skills, "caveman", "Terse replies")
+        _write_skill(agents_skills, "caveman-review", "Compressed code review")
+        _write_skill(agents_skills, "brainstorming", "Superpowers brainstorming")
+        _write_skill(agents_skills, "test-driven-development", "Superpowers TDD")
+        _write_skill(agents_skills, "ig-reel", "Instagram reel hook")
+        _write_skill(agents_skills, "ig-caption", "Instagram caption")
+        # Standalone skills for Reels & Marketing
+        for s in (
+            "ffmpeg-skill",
+            "hyperframes",
+            "hyperframes-cli",
+            "hyperframes-registry",
+            "media-use",
+            "openmotion",
+            "reverse-any-video",
+            "style-sampling",
+        ):
+            _write_skill(agents_skills, s, f"{s} skill")
+
+        self.paths.codex_dir.mkdir(parents=True)
+        self.paths.codex_config_file.write_text(
+            '[mcp_servers.context-mode]\nenabled = true\ncommand = "npx"\nargs = ["-y", "context-mode"]\n\n'
+            '[mcp_servers.openmotion]\nenabled = false\ncommand = "npx"\nargs = ["-y", "openmotion-mcp"]\n',
+            encoding="utf-8",
+        )
+
+        adapter = CodexAdapter(self.paths)
+        presets = load_presets(self.paths)
+        catalog = load_catalog(self.paths)
+        plugins = adapter.list_plugins()
+        skills = adapter.list_skills()
+        mcps = adapter.list_mcps()
+
+        annotated = {
+            p["id"]: p
+            for p in annotate_presets_missing(presets, adapter, plugins, skills, mcps, catalog)
+        }
+        # Minimal / Clean resolves context-mode MCP with 0 missing and 0p·0s·1m
+        self.assertEqual(annotated["minimal"]["missing_items"], [])
+        self.assertEqual(annotated["minimal"]["display_counts"], {"plugins": 0, "skills": 0, "mcps": 1})
+
+        # Coding resolves context-mode MCP + 4 mapped skills with 0 missing and 0p·4s·1m
+        self.assertEqual(annotated["coding"]["missing_items"], [])
+        self.assertEqual(annotated["coding"]["display_counts"], {"plugins": 0, "skills": 4, "mcps": 1})
+
+        # Reels & Marketing maps instagram-agent to ig-reel + ig-caption (not flagged missing)
+        reels_missing = {m["id"] for m in annotated["reels-marketing"]["missing_items"]}
+        self.assertNotIn("instagram-agent", reels_missing)
+        self.assertEqual(annotated["reels-marketing"]["display_counts"]["plugins"], 0)
+        self.assertEqual(annotated["reels-marketing"]["display_counts"]["skills"], 10)
+        self.assertEqual(annotated["reels-marketing"]["display_counts"]["mcps"], 1)
+
+        # Catalog enrichment marks context-mode, caveman, superpowers, instagram-agent installed on Codex
+        enriched = {
+            e["id"]: e
+            for e in enrich_catalog_for_agent(catalog, adapter, plugins, skills, mcps)
+        }
+        for cid in ("context-mode", "caveman", "superpowers", "instagram-agent"):
+            self.assertTrue(enriched[cid]["installed"], f"Expected {cid} installed on Codex")
+
+        # Apply Coding -> mapped skills enabled, context-mode enabled, ig-* disabled
+        res_coding = apply_presets(["coding"], adapter, self.paths, catalog)
+        self.assertEqual(res_coding["errors"], [])
+        sk_after = {s["id"]: s["enabled"] for s in adapter.list_skills()}
+        mcp_after = {m["name"]: m["enabled"] for m in adapter.list_mcps()}
+        self.assertTrue(sk_after["caveman"])
+        self.assertTrue(sk_after["caveman-review"])
+        self.assertTrue(sk_after["brainstorming"])
+        self.assertTrue(sk_after["test-driven-development"])
+        self.assertFalse(sk_after["ig-reel"])
+        self.assertTrue(mcp_after["context-mode"])
+        self.assertEqual(
+            detect_active_presets(presets, adapter.list_plugins(), adapter.list_skills(), adapter.list_mcps(), adapter=adapter, catalog=catalog),
+            ["coding"],
+        )
+
+        # Apply Minimal -> mapped coding skills disabled, context-mode stays enabled
+        res_min = apply_presets(["minimal"], adapter, self.paths, catalog)
+        self.assertEqual(res_min["errors"], [])
+        sk_min = {s["id"]: s["enabled"] for s in adapter.list_skills()}
+        mcp_min = {m["name"]: m["enabled"] for m in adapter.list_mcps()}
+        self.assertFalse(sk_min["caveman"])
+        self.assertFalse(sk_min["brainstorming"])
+        self.assertTrue(mcp_min["context-mode"])
+        self.assertEqual(
+            detect_active_presets(presets, adapter.list_plugins(), adapter.list_skills(), adapter.list_mcps(), adapter=adapter, catalog=catalog),
+            ["minimal"],
+        )
+
+
+class TestSkillSync(BaseIsolatedTestCase):
+    def test_sync_preview_and_apply_antigravity_to_codex_and_claude(self) -> None:
+        g_skills = self.paths.gemini_config_dir / "skills"
+        g_plugins = self.paths.gemini_config_dir / "plugins"
+        g_skills.mkdir(parents=True)
+        g_plugins.mkdir(parents=True)
+
+        # Standalone skill with companion dirs (scripts/, references/, templates/)
+        rich_skill = _write_skill(g_skills, "rich-skill", "Skill with companion files")
+        (rich_skill / "scripts").mkdir()
+        (rich_skill / "scripts" / "run.sh").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        (rich_skill / "references").mkdir()
+        (rich_skill / "references" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+        (rich_skill / "templates").mkdir()
+        (rich_skill / "templates" / "tpl.txt").write_text("template\n", encoding="utf-8")
+
+        # Symlinked standalone skill (like hyperframes)
+        ext_hf = _write_skill(self.home / "ext-store", "hyperframes", "HyperFrames external skill")
+        (g_skills / "hyperframes").symlink_to(ext_hf)
+
+        # Plugin with both a pure SKILL.md skill and native runtime hooks/rules/mcp_config
+        caveman_plugin = _write_plugin(g_plugins, "caveman", "Terse", ["caveman"])
+        (caveman_plugin / "rules").mkdir()
+        (caveman_plugin / "rules" / "AGENTS.md").write_text("Be terse.\n", encoding="utf-8")
+
+        # Existing skill in Codex (should be skipped unless overwrite=True)
+        codex_skills = self.paths.agents_dir / "skills"
+        existing_codex = _write_skill(codex_skills, "rich-skill", "Old Codex copy")
+        (existing_codex / "marker.txt").write_text("keep-me", encoding="utf-8")
+
+        # Dry-run preview (disabled by default, no overwrite)
+        prev = preview_skill_sync(
+            source_agent="antigravity",
+            target_agents=["codex", "claude"],
+            paths=self.paths,
+            include_plugin_skills=True,
+            dest_state="disabled",
+            mode="copy",
+            overwrite=False,
+        )
+        by_target = {t["agent"]: t for t in prev["targets"]}
+        codex_add_ids = {r["id"] for r in by_target["codex"]["to_add"]}
+        codex_skip_ids = {r["id"] for r in by_target["codex"]["skipped"]}
+        self.assertEqual(codex_add_ids, {"caveman", "hyperframes"})
+        self.assertEqual(codex_skip_ids, {"rich-skill"})
+        self.assertEqual(by_target["codex"]["est_added_tokens"], 0)
+        self.assertEqual(len(by_target["codex"]["incompatible"]), 1)
+        self.assertEqual(by_target["codex"]["incompatible"][0]["reason"], "Skipped: requires native plugin")
+
+        # Apply sync as disabled
+        res = apply_skill_sync(
+            source_agent="antigravity",
+            target_agents=["codex", "claude"],
+            paths=self.paths,
+            include_plugin_skills=True,
+            dest_state="disabled",
+            mode="copy",
+            overwrite=False,
+        )
+        self.assertEqual(res["totals"]["errors"], 0)
+        # Backups created in XDG backups_dir
+        res_by_target = {t["agent"]: t for t in res["targets"]}
+        self.assertTrue(Path(res_by_target["codex"]["backup_path"]).is_dir())
+        self.assertTrue(Path(res_by_target["claude"]["backup_path"]).is_dir())
+
+        # Disabled destination respected; existing codex rich-skill untouched; source symlink untouched
+        self.assertTrue((self.paths.agents_dir / "skills-disabled" / "hyperframes" / "SKILL.md").is_file())
+        self.assertTrue((self.paths.agents_dir / "skills-disabled" / "caveman" / "SKILL.md").is_file())
+        self.assertTrue((existing_codex / "marker.txt").is_file())
+        self.assertTrue((g_skills / "hyperframes").is_symlink())
+
+        # Claude got rich-skill with companion files in skills-disabled/
+        claude_rich = self.paths.claude_dir / "skills-disabled" / "rich-skill"
+        self.assertTrue((claude_rich / "scripts" / "run.sh").is_file())
+        self.assertTrue((claude_rich / "references" / "guide.md").is_file())
+        self.assertTrue((claude_rich / "templates" / "tpl.txt").is_file())
+
+        # Overwrite=True replaces existing rich-skill cleanly
+        res_ow = apply_skill_sync(
+            source_agent="antigravity",
+            target_agents=["codex"],
+            paths=self.paths,
+            include_plugin_skills=False,
+            dest_state="match",
+            mode="copy",
+            overwrite=True,
+        )
+        self.assertEqual(res_ow["totals"]["errors"], 0)
+        self.assertIn("rich-skill", res_ow["targets"][0]["overwritten"])
+        self.assertTrue((self.paths.agents_dir / "skills" / "rich-skill" / "scripts" / "run.sh").is_file())
+        self.assertFalse((self.paths.agents_dir / "skills" / "rich-skill" / "marker.txt").exists())
+
+        # Windows forces Copy even when Symlink requested
+        with mock.patch("sys.platform", "win32"):
+            win_prev = preview_skill_sync(
+                source_agent="antigravity",
+                target_agents=["codex"],
+                paths=self.paths,
+                mode="symlink",
+            )
+        self.assertFalse(win_prev["symlink_supported"])
+        self.assertEqual(win_prev["effective_mode"], "copy")
 
 
 if __name__ == "__main__":

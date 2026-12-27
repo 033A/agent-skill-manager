@@ -33,6 +33,7 @@
     app: null,
     catalog: null,
     sources: null,
+    freefallPreflight: null,
     activeTab: "manage",
     search: "",
     skillFilter: "all",
@@ -182,6 +183,62 @@
     renderSources();
   }
 
+  async function loadFreefallPreflight() {
+    try {
+      const data = await api("/api/preflight/freefall");
+      state.freefallPreflight = data;
+      renderMcps();
+      renderUnionPreview();
+      if (state.catalog) renderCatalog();
+    } catch {
+      // Non-fatal: preflight card simply stays hidden if endpoint fails
+    }
+  }
+
+  function preflightStatusBadge(pf) {
+    if (!pf) return "";
+    if (pf.status === "ready") return `<span class="badge badge-green">Ready</span>`;
+    if (pf.status === "missing_deps") return `<span class="badge badge-danger">Missing deps</span>`;
+    return `<span class="badge badge-warn">Check notes</span>`;
+  }
+
+  function renderPreflightHtml(pf) {
+    if (!pf) return "";
+    const envBits = [pf.platform, pf.session_type, pf.desktop].filter(Boolean);
+    if (pf.distro?.name && pf.platform === "linux") envBits.push(pf.distro.name);
+    const checksHtml = (pf.checks || [])
+      .map((c) => {
+        const dotCls =
+          c.status === "ok" ? "ok" : c.status === "missing" ? "missing" : "warn";
+        const cmdHtml = c.install_cmd
+          ? `<div class="preflight-cmd"><code>${escapeHtml(c.install_cmd)}</code></div>`
+          : "";
+        return `
+          <div class="preflight-row">
+            <span class="preflight-dot ${dotCls}" title="${escapeHtml(c.status)}"></span>
+            <div class="preflight-row-body">
+              <div><strong>${escapeHtml(c.label)}</strong> — <span class="preflight-detail">${escapeHtml(c.detail)}</span></div>
+              ${cmdHtml}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+    const notesHtml = (pf.notes || [])
+      .map((n) => `<li>${escapeHtml(n)}</li>`)
+      .join("");
+    return `
+      <div class="preflight-box">
+        <div class="preflight-head">
+          <span>Readiness: ${escapeHtml(envBits.join(" · "))}</span>
+          ${preflightStatusBadge(pf)}
+        </div>
+        <div class="preflight-list">${checksHtml}</div>
+        ${notesHtml ? `<ul class="preflight-notes">${notesHtml}</ul>` : ""}
+      </div>
+    `;
+  }
+
   async function switchAgent(agentId) {
     if (!isValidAgentId(agentId) || agentId === state.agent) return;
     state.agent = agentId;
@@ -279,10 +336,15 @@
         missingCount > 0
           ? `<span class="preset-missing-tag" title="${missingCount} item(s) not installed">${missingCount} missing</span>`
           : "";
+      const counts = preset.display_counts || {
+        plugins: (preset.plugins || []).length,
+        skills: (preset.skills || []).length,
+        mcps: (preset.mcps || []).length,
+      };
       applyBtn.innerHTML = `
         <span class="preset-check">${isSelected || isActive ? "✓" : ""}</span>
         <span>${escapeHtml(preset.name)}</span>
-        <span class="preset-meta">${(preset.plugins || []).length}p·${(preset.skills || []).length}s·${(preset.mcps || []).length}m</span>
+        <span class="preset-meta">${counts.plugins}p·${counts.skills}s·${counts.mcps}m</span>
         ${missingBadge}
       `;
       applyBtn.addEventListener("click", () => onPresetChipClick(preset.id));
@@ -384,27 +446,41 @@
     if (!missing.length) {
       missingBox.classList.add("hidden");
       missingBox.innerHTML = "";
-      return;
-    }
-    missingBox.classList.remove("hidden");
-    missingBox.innerHTML = "";
-    for (const item of missing) {
-      const pill = document.createElement("div");
-      pill.className = "missing-pill";
-      const label = escapeHtml(item.label || item.id);
-      const installBtnHtml = item.installable && item.catalog_id
-        ? `<button type="button" class="btn btn-xs" data-install-cat="${escapeHtml(item.catalog_id)}">Install</button>`
-        : `<a class="btn btn-xs btn-ghost" href="${escapeHtml(item.repo || "#")}" target="_blank" rel="noopener">Docs</a>`;
-      pill.innerHTML = `
-        <span class="missing-lbl">Not installed</span>
-        <span>${label}</span>
-        ${installBtnHtml}
-      `;
-      const btn = pill.querySelector("[data-install-cat]");
-      if (btn) {
-        btn.addEventListener("click", () => installCatalogItems([item.catalog_id]));
+    } else {
+      missingBox.classList.remove("hidden");
+      missingBox.innerHTML = "";
+      for (const item of missing) {
+        const pill = document.createElement("div");
+        pill.className = "missing-pill";
+        const label = escapeHtml(item.label || item.id);
+        const installBtnHtml = item.installable && item.catalog_id
+          ? `<button type="button" class="btn btn-xs" data-install-cat="${escapeHtml(item.catalog_id)}">Install</button>`
+          : `<a class="btn btn-xs btn-ghost" href="${escapeHtml(item.repo || "#")}" target="_blank" rel="noopener">Docs</a>`;
+        pill.innerHTML = `
+          <span class="missing-lbl">Not installed</span>
+          <span>${label}</span>
+          ${installBtnHtml}
+        `;
+        const btn = pill.querySelector("[data-install-cat]");
+        if (btn) {
+          btn.addEventListener("click", () => installCatalogItems([item.catalog_id]));
+        }
+        missingBox.appendChild(pill);
       }
-      missingBox.appendChild(pill);
+    }
+
+    let pfBox = $("#union-preflight");
+    if (!pfBox) {
+      pfBox = document.createElement("div");
+      pfBox.id = "union-preflight";
+      box.appendChild(pfBox);
+    }
+    if (state.selectedPresets.has("desktop-control") && state.freefallPreflight) {
+      pfBox.classList.remove("hidden");
+      pfBox.innerHTML = renderPreflightHtml(state.freefallPreflight);
+    } else {
+      pfBox.classList.add("hidden");
+      pfBox.innerHTML = "";
     }
   }
 
@@ -599,6 +675,10 @@
       badges.push(m.enabled ? `<span class="badge badge-green">Enabled</span>` : `<span class="badge">Disabled</span>`);
 
       const argsText = m.args && m.args.length ? ` ${m.args.join(" ")}` : "";
+      const pfHtml =
+        m.name === "freefall" && state.freefallPreflight
+          ? `<details class="preflight-details"><summary>Freefall OS readiness ${preflightStatusBadge(state.freefallPreflight)}</summary>${renderPreflightHtml(state.freefallPreflight)}</details>`
+          : "";
       row.innerHTML = `
         <div class="item-main">
           <div class="item-info">
@@ -615,6 +695,7 @@
             </label>
           </div>
         </div>
+        ${pfHtml}
       `;
       const checkbox = row.querySelector("[data-mcp-toggle]");
       checkbox.addEventListener("change", () => toggleMcp(m.name, checkbox.checked, checkbox));
@@ -714,6 +795,12 @@
           ? `<button type="button" class="btn btn-sm btn-primary" data-install-id="${escapeHtml(item.id)}" ${state.jobRunning ? "disabled" : ""}>Install</button>`
           : `<a class="btn btn-sm btn-ghost" href="${escapeHtml(item.repo || "#")}" target="_blank" rel="noopener">Manual Setup</a>`;
 
+        const pfData =
+          item.id === "freefall" || item.install_method === "freefall-release"
+            ? item.preflight || state.freefallPreflight
+            : null;
+        const cardPreflightHtml = pfData ? renderPreflightHtml(pfData) : "";
+
         card.innerHTML = `
           <div class="catalog-card-top">
             <div class="catalog-card-head">
@@ -726,6 +813,7 @@
               <span class="badge">${escapeHtml(item.install_method)}</span>
             </div>
             <p class="item-desc">${escapeHtml(item.description || "")}</p>
+            ${cardPreflightHtml}
           </div>
           <div class="catalog-card-foot">
             ${item.repo ? `<a href="${escapeHtml(item.repo)}" target="_blank" rel="noopener">GitHub / Docs ↗</a>` : `<span></span>`}
@@ -1101,6 +1189,162 @@
     }
   }
 
+  function openSyncModal() {
+    const agents = state.app?.agents || [];
+    const sourceSel = $("#sync-source-select");
+    sourceSel.innerHTML = "";
+    for (const a of agents) {
+      const opt = document.createElement("option");
+      opt.value = a.id;
+      opt.textContent = `${a.label}${a.detected ? "" : " (not detected)"}`;
+      sourceSel.appendChild(opt);
+    }
+    if (agents.some((a) => a.id === state.agent)) {
+      sourceSel.value = state.agent;
+    }
+    populateSyncTargets();
+    $("#sync-modal").classList.remove("hidden");
+    refreshSyncPreview();
+  }
+
+  function closeSyncModal() {
+    $("#sync-modal").classList.add("hidden");
+  }
+
+  function populateSyncTargets() {
+    const sourceId = $("#sync-source-select").value;
+    const box = $("#sync-targets-checks");
+    const agents = state.app?.agents || [];
+    box.innerHTML = "";
+    for (const a of agents) {
+      if (a.id === sourceId) continue;
+      const lbl = document.createElement("label");
+      lbl.className = "check-item";
+      lbl.innerHTML = `<input type="checkbox" value="${escapeHtml(a.id)}" ${a.detected ? "checked" : ""} /> <span>${escapeHtml(a.label)}${a.detected ? "" : " (not detected)"}</span>`;
+      lbl.querySelector("input").addEventListener("change", () => refreshSyncPreview());
+      box.appendChild(lbl);
+    }
+  }
+
+  function getSyncPayload() {
+    const source_agent = $("#sync-source-select").value;
+    const target_agents = $$("#sync-targets-checks input:checked").map((el) => el.value);
+    const include_plugin_skills = $("#sync-include-plugins").checked;
+    const overwrite = $("#sync-overwrite").checked;
+    const dest_state = document.querySelector('input[name="sync-dest-state"]:checked')?.value || "disabled";
+    const mode = document.querySelector('input[name="sync-mode"]:checked')?.value || "copy";
+    return { source_agent, target_agents, include_plugin_skills, overwrite, dest_state, mode };
+  }
+
+  async function refreshSyncPreview() {
+    const body = $("#sync-preview-body");
+    const note = $("#sync-summary-note");
+    const applyBtn = $("#sync-apply-btn");
+    const payload = getSyncPayload();
+    if (!payload.target_agents.length) {
+      body.innerHTML = `<div class="empty-state">Select at least one target agent to preview sync changes.</div>`;
+      note.textContent = "";
+      applyBtn.disabled = true;
+      return;
+    }
+
+    body.innerHTML = `<div class="empty-state">Calculating dry-run diff…</div>`;
+    applyBtn.disabled = true;
+    try {
+      const preview = await api("/api/sync/preview", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
+      const symlinkInput = $("#sync-mode-symlink");
+      const symlinkLbl = $("#sync-symlink-label");
+      if (preview.symlink_supported === false) {
+        symlinkInput.disabled = true;
+        if (symlinkInput.checked) {
+          document.querySelector('input[name="sync-mode"][value="copy"]').checked = true;
+        }
+        symlinkLbl.title = "Symlink mode is disabled on Windows; Copy is used instead.";
+      } else {
+        symlinkInput.disabled = false;
+        symlinkLbl.title = "Create symbolic links to the source skill directory.";
+      }
+
+      const t = preview.totals || {};
+      note.textContent =
+        `${t.to_add || 0} to add · ${t.skipped || 0} skipped · ${t.incompatible || 0} incompatible · ` +
+        `+${(t.est_added_tokens || 0).toLocaleString()} active tok`;
+      applyBtn.disabled = (t.to_add || 0) === 0;
+      applyBtn.textContent = (t.to_add || 0) > 0 ? `Sync Skills (${t.to_add})` : "Nothing to Sync";
+
+      body.innerHTML = (preview.targets || [])
+        .map((tp) => {
+          const addRows = (tp.to_add || [])
+            .map(
+              (r) =>
+                `<div class="sync-item-row"><span class="badge badge-green">${r.overwrite ? "Overwrite" : "Will add"}</span> <span class="mono">${escapeHtml(r.id)}</span> <span class="sync-src-tag">${escapeHtml(r.source_label)}</span> <span class="sync-row-right">${r.target_enabled ? "enabled" : "disabled"} · ~${r.est_tokens} tok</span></div>`
+            )
+            .join("");
+          const skipRows = (tp.skipped || [])
+            .map(
+              (r) =>
+                `<div class="sync-item-row"><span class="badge">Skipped</span> <span class="mono">${escapeHtml(r.id)}</span> <span class="sync-src-tag">${escapeHtml(r.reason)}</span></div>`
+            )
+            .join("");
+          const incompatRows = (tp.incompatible || [])
+            .map(
+              (r) =>
+                `<div class="sync-item-row"><span class="badge badge-warn">Incompatible</span> <span class="mono">${escapeHtml(r.label)}</span> <span class="sync-src-tag">${escapeHtml(r.reason)}${r.details ? ` (${escapeHtml(r.details)})` : ""}</span></div>`
+            )
+            .join("");
+          const content =
+            addRows + skipRows + incompatRows ||
+            `<div class="section-hint">No skills found in source agent.</div>`;
+          return `
+            <div class="sync-target-block">
+              <div class="sync-target-head">
+                <strong>${escapeHtml(preview.source_label)} → ${escapeHtml(tp.label)}</strong>
+                <span class="footprint">${tp.to_add.length} add · ${tp.skipped.length} skip · ${tp.incompatible.length} incompatible</span>
+              </div>
+              <div class="sync-item-list">${content}</div>
+            </div>
+          `;
+        })
+        .join("");
+    } catch (err) {
+      body.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
+      note.textContent = "";
+      applyBtn.disabled = true;
+    }
+  }
+
+  async function applySync() {
+    const applyBtn = $("#sync-apply-btn");
+    const payload = getSyncPayload();
+    if (!payload.target_agents.length) return;
+    applyBtn.disabled = true;
+    applyBtn.textContent = "Syncing…";
+    try {
+      const data = await api("/api/sync/apply", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      state.app = data.state;
+      renderAll();
+      if (state.catalog) loadCatalog().catch(() => {});
+      const totals = data.result?.totals || {};
+      const errCount = totals.errors || 0;
+      toast(
+        `Synced ${totals.added || 0} skill(s) (${totals.skipped || 0} skipped${errCount ? `, ${errCount} error(s)` : ""}). Backups created.`,
+        errCount ? "error" : "ok"
+      );
+      closeSyncModal();
+    } catch (err) {
+      toast(`Sync failed: ${err.message}`, "error");
+      applyBtn.disabled = false;
+      applyBtn.textContent = "Sync Skills";
+    }
+  }
+
   function wireEvents() {
     $$(".tab").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1184,12 +1428,25 @@
 
     $("#refresh-btn").addEventListener("click", async () => {
       try {
-        await Promise.all([loadState(), loadCatalog(), loadSources()]);
+        await Promise.all([loadState(), loadCatalog(), loadSources(), loadFreefallPreflight()]);
         toast("State refreshed.");
       } catch (err) {
         toast(`Refresh failed: ${err.message}`, "error");
       }
     });
+
+    $("#sync-skills-btn").addEventListener("click", openSyncModal);
+    $("#sync-source-select").addEventListener("change", () => {
+      populateSyncTargets();
+      refreshSyncPreview();
+    });
+    $("#sync-include-plugins").addEventListener("change", refreshSyncPreview);
+    $("#sync-overwrite").addEventListener("change", refreshSyncPreview);
+    $$('input[name="sync-dest-state"]').forEach((el) => el.addEventListener("change", refreshSyncPreview));
+    $$('input[name="sync-mode"]').forEach((el) => el.addEventListener("change", refreshSyncPreview));
+    $("#sync-preview-btn").addEventListener("click", refreshSyncPreview);
+    $("#sync-apply-btn").addEventListener("click", applySync);
+    $$("[data-close-sync]").forEach((el) => el.addEventListener("click", closeSyncModal));
 
     $("#save-current-btn").addEventListener("click", () => openPresetModal(null));
     $("#preset-form").addEventListener("submit", savePreset);
@@ -1209,6 +1466,7 @@
       if (e.key === "Escape") {
         if (!$("#preset-modal").classList.contains("hidden")) closePresetModal();
         if (!$("#install-modal").classList.contains("hidden")) $("#install-modal").classList.add("hidden");
+        if (!$("#sync-modal").classList.contains("hidden")) closeSyncModal();
       } else if (e.key === "/" && document.activeElement?.tagName !== "INPUT") {
         e.preventDefault();
         $("#search-input").focus();
@@ -1220,7 +1478,7 @@
     wireEvents();
     try {
       await initAgent();
-      await Promise.all([loadState(), loadSources()]);
+      await Promise.all([loadState(), loadSources(), loadFreefallPreflight()]);
       await loadCatalog();
     } catch (err) {
       toast(`Failed to load state: ${err.message}`, "error");

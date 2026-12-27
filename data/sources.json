@@ -79,5 +79,11 @@
       "skills/roblox-luau": "roblox-luau",
       "skills/roblox-performance": "roblox-performance"
     }
+  },
+  {
+    "id": "freefall",
+    "label": "Freefall (Desktop Control MCP)",
+    "type": "freefall-release",
+    "repo": "https://github.com/walidboulanouar/freefall"
   }
 ]

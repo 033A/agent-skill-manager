@@ -30,7 +30,7 @@ class CodexAdapter(AgentAdapter):
 
     def hints(self) -> dict[str, str]:
         return {
-            "plugins": "Codex CLI manages capabilities via standalone skills and MCP servers (no plugin registry).",
+            "plugins": "Codex CLI has no native plugin registry; presets automatically map plugins to standalone skills and MCP servers.",
             "skills": "Moved atomically between <code>~/.agents/skills/</code> (and <code>~/.codex/skills/</code> if present) and <code>skills-disabled/</code>.",
             "mcps": "Toggles <code>enabled = true/false</code> in <code>~/.codex/config.toml</code> while preserving comments and formatting.",
             "backup": "~/.codex/ & ~/.agents/skills/",

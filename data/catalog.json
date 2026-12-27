@@ -11,6 +11,14 @@
     "subpath": "plugins/claude-code",
     "plugin": "context-mode",
     "provides": ["context-mode"],
+    "codex_map": {
+      "skills": ["context-mode", "ctx-*"],
+      "mcps": ["context-mode"],
+      "mcp_config": {
+        "command": "npx",
+        "args": ["-y", "context-mode"]
+      }
+    },
     "agents": ["antigravity", "claude", "codex"],
     "est_tokens": 120
   },
@@ -25,6 +33,10 @@
     "install_method": "git-caveman",
     "plugin": "caveman",
     "provides": ["caveman"],
+    "codex_map": {
+      "skills": ["caveman", "caveman-*", "cavecrew", "megacave", "ultracave"],
+      "mcps": []
+    },
     "agents": ["antigravity", "claude", "codex"],
     "est_tokens": 420
   },
@@ -40,6 +52,28 @@
     "subpath": ".",
     "plugin": "superpowers",
     "provides": ["superpowers"],
+    "codex_map": {
+      "skills": [
+        "superpowers",
+        "superpowers-*",
+        "using-superpowers",
+        "diagnosing-superpowers",
+        "brainstorming",
+        "dispatching-parallel-agents",
+        "executing-plans",
+        "finishing-a-development-branch",
+        "receiving-code-review",
+        "requesting-code-review",
+        "subagent-driven-development",
+        "systematic-debugging",
+        "test-driven-development",
+        "using-git-worktrees",
+        "verification-before-completion",
+        "writing-plans",
+        "writing-skills"
+      ],
+      "mcps": []
+    },
     "agents": ["antigravity", "claude", "codex"],
     "est_tokens": 680
   },
@@ -55,6 +89,10 @@
     "subpath": ".",
     "plugin": "plannotator",
     "provides": ["plannotator"],
+    "codex_map": {
+      "skills": ["plannotator", "plannotator-*"],
+      "mcps": []
+    },
     "agents": ["antigravity", "claude", "codex"],
     "est_tokens": 240
   },
@@ -86,6 +124,10 @@
     "install_method": "manual",
     "plugin": "figma",
     "provides": ["figma"],
+    "codex_map": {
+      "skills": ["figma", "figma-*"],
+      "mcps": ["figma"]
+    },
     "agents": ["antigravity", "claude", "codex"],
     "instructions": "Install Figma from your agent's plugin marketplace or follow https://github.com/figma/mcp-server-guide.",
     "est_tokens": 350
@@ -169,6 +211,10 @@
     "subpath": ".",
     "plugin": "instagram-agent",
     "provides": ["instagram-agent"],
+    "codex_map": {
+      "skills": ["instagram-agent", "instagram-*", "ig-*"],
+      "mcps": []
+    },
     "agents": ["antigravity", "claude", "codex"],
     "est_tokens": 310
   },
@@ -233,6 +279,10 @@
     "subpath": ".",
     "plugin": "youtube-agent-skill",
     "provides": ["youtube-agent-skill"],
+    "codex_map": {
+      "skills": ["youtube-agent-skill", "youtube-*", "yt-*"],
+      "mcps": []
+    },
     "agents": ["antigravity", "claude", "codex"],
     "est_tokens": 280
   },
@@ -361,6 +411,24 @@
     "install_method": "uv-tool",
     "package": "rembg",
     "provides": ["rembg"],
+    "agents": ["antigravity", "codex", "claude"],
+    "est_tokens": 0
+  },
+  {
+    "id": "freefall",
+    "label": "Freefall (Desktop Control MCP)",
+    "tier": "medium",
+    "category": "Desktop Control",
+    "kind": "mcp",
+    "repo": "https://github.com/walidboulanouar/freefall",
+    "description": "OS-aware desktop control MCP server via official SHA256SUMS-verified Freefall releases (AppImage / MSI / DMG). Installs disabled by default.",
+    "install_method": "freefall-release",
+    "mcp_name": "freefall",
+    "mcp_config": {
+      "command": "freefall",
+      "args": ["mcp"]
+    },
+    "provides": ["freefall"],
     "agents": ["antigravity", "codex", "claude"],
     "est_tokens": 0
   },

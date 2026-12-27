@@ -207,6 +207,21 @@
     "tools": []
   },
   {
+    "id": "desktop-control",
+    "name": "Desktop Control",
+    "description": "Screen & desktop control with Freefall MCP, context-mode, and caveman (disabled in all other presets).",
+    "builtin": true,
+    "plugins": [
+      "caveman",
+      "context-mode"
+    ],
+    "skills": [],
+    "mcps": [
+      "freefall"
+    ],
+    "tools": []
+  },
+  {
     "id": "automation-meta",
     "name": "Automation & Meta",
     "description": "n8n workflow building, skill discovery/management, and CLI-Anything generation.",

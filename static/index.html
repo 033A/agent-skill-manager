@@ -28,6 +28,7 @@
           </svg>
           <input id="search-input" type="search" placeholder="Filter… (/)" autocomplete="off" />
         </label>
+        <button id="sync-skills-btn" class="btn" type="button" title="Sync skills across Antigravity, Codex, and Claude Code">Sync Skills</button>
         <button id="refresh-btn" class="btn btn-ghost" type="button" title="Refresh state">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="btn-icon">
             <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" stroke-linecap="round" stroke-linejoin="round"/>
@@ -256,6 +257,82 @@
         <span class="section-hint">Items install disabled by default so context stays lean.</span>
         <div class="modal-foot-right">
           <button id="install-close-btn" class="btn btn-primary" type="button" data-close-install>Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="sync-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="sync-modal-title">
+    <div class="modal-backdrop" data-close-sync></div>
+    <div class="modal-card sync-modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="sync-modal-title">Sync Skills Across Agents</h3>
+          <p class="section-hint">Preview changes first. Target configs are auto-backed up before copying or linking.</p>
+        </div>
+        <button class="icon-btn" type="button" data-close-sync aria-label="Close">×</button>
+      </div>
+
+      <div class="sync-grid">
+        <label class="field sync-field">
+          <span>Source Agent</span>
+          <select id="sync-source-select" class="select-input"></select>
+        </label>
+
+        <div class="sync-field">
+          <span class="sync-label">Target Agent(s)</span>
+          <div id="sync-targets-checks" class="sync-targets-row"></div>
+        </div>
+      </div>
+
+      <div class="sync-options">
+        <div class="sync-opt-group">
+          <span class="sync-label">Scope &amp; Conflicts</span>
+          <label class="check-item">
+            <input id="sync-include-plugins" type="checkbox" checked />
+            <span>Include pure <code>SKILL.md</code> skills bundled inside plugins</span>
+          </label>
+          <label class="check-item">
+            <input id="sync-overwrite" type="checkbox" />
+            <span>Overwrite existing skills in target agent</span>
+          </label>
+        </div>
+
+        <div class="sync-opt-group">
+          <span class="sync-label">Destination State</span>
+          <label class="check-item">
+            <input type="radio" name="sync-dest-state" value="disabled" checked />
+            <span>Sync as Disabled <span class="badge badge-green">Recommended</span></span>
+          </label>
+          <label class="check-item">
+            <input type="radio" name="sync-dest-state" value="match" />
+            <span>Match Source Enabled/Disabled State</span>
+          </label>
+        </div>
+
+        <div class="sync-opt-group">
+          <span class="sync-label">Mode</span>
+          <label class="check-item">
+            <input type="radio" name="sync-mode" value="copy" checked />
+            <span>Copy (cross-platform safe)</span>
+          </label>
+          <label class="check-item" id="sync-symlink-label">
+            <input id="sync-mode-symlink" type="radio" name="sync-mode" value="symlink" />
+            <span>Symlink (Linux/macOS only)</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="sync-preview-body" class="sync-preview-body">
+        <div class="empty-state">Select a source and target agent to preview sync changes.</div>
+      </div>
+
+      <div class="modal-foot" style="margin-top: 12px;">
+        <span id="sync-summary-note" class="section-hint"></span>
+        <div class="modal-foot-right">
+          <button class="btn btn-ghost" type="button" data-close-sync>Cancel</button>
+          <button id="sync-preview-btn" class="btn" type="button">Refresh Preview</button>
+          <button id="sync-apply-btn" class="btn btn-primary" type="button" disabled>Sync Skills</button>
         </div>
       </div>
     </div>

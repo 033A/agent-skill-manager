@@ -21,6 +21,7 @@ from core.config import (
     get_env_port,
     is_debug_enabled,
 )
+from core.freefall import run_freefall_preflight
 from core.presets import (
     annotate_presets_missing,
     apply_preset,
@@ -32,6 +33,7 @@ from core.presets import (
     load_presets,
     update_preset,
 )
+from core.sync import apply_skill_sync, preview_skill_sync
 from core.updater import check_all_updates, get_sources_with_state, job_manager
 
 STATIC_TYPES = {
@@ -53,7 +55,9 @@ def build_state(agent_id: str | None = None, paths: AppPaths | None = None) -> d
     catalog = load_catalog(resolved)
     raw_presets = load_presets(resolved)
     presets = annotate_presets_missing(raw_presets, adapter, plugins, skills, mcps, catalog)
-    active_presets = detect_active_presets(raw_presets, plugins, skills, mcps)
+    active_presets = detect_active_presets(
+        raw_presets, plugins, skills, mcps, adapter=adapter, catalog=catalog
+    )
     active_preset = active_presets[0] if len(active_presets) == 1 else None
     summary = adapter.build_summary(plugins, skills, mcps)
 
@@ -256,6 +260,9 @@ def make_handler(bound_port: int, paths: AppPaths) -> type[BaseHTTPRequestHandle
                 if path == "/api/catalog":
                     self._send_json(build_catalog(agent_id, paths))
                     return
+                if path == "/api/preflight/freefall":
+                    self._send_json(run_freefall_preflight(home=paths.home))
+                    return
                 if path == "/api/updates/sources":
                     self._send_json(get_sources_with_state(paths))
                     return
@@ -361,6 +368,40 @@ def make_handler(bound_port: int, paths: AppPaths) -> type[BaseHTTPRequestHandle
                         {"preset": preset, "state": build_state(agent_id, paths)},
                         status=HTTPStatus.CREATED,
                     )
+                    return
+
+                if path == "/api/sync/preview":
+                    target_agents = body.get("target_agents")
+                    if not isinstance(target_agents, list):
+                        self._send_error_json(HTTPStatus.BAD_REQUEST, "'target_agents' array is required")
+                        return
+                    preview = preview_skill_sync(
+                        source_agent=str(body.get("source_agent") or agent_id),
+                        target_agents=[str(t) for t in target_agents],
+                        paths=paths,
+                        include_plugin_skills=bool(body.get("include_plugin_skills", True)),
+                        dest_state=str(body.get("dest_state") or "disabled"),
+                        mode=str(body.get("mode") or "copy"),
+                        overwrite=bool(body.get("overwrite", False)),
+                    )
+                    self._send_json(preview)
+                    return
+
+                if path == "/api/sync/apply":
+                    target_agents = body.get("target_agents")
+                    if not isinstance(target_agents, list):
+                        self._send_error_json(HTTPStatus.BAD_REQUEST, "'target_agents' array is required")
+                        return
+                    res = apply_skill_sync(
+                        source_agent=str(body.get("source_agent") or agent_id),
+                        target_agents=[str(t) for t in target_agents],
+                        paths=paths,
+                        include_plugin_skills=bool(body.get("include_plugin_skills", True)),
+                        dest_state=str(body.get("dest_state") or "disabled"),
+                        mode=str(body.get("mode") or "copy"),
+                        overwrite=bool(body.get("overwrite", False)),
+                    )
+                    self._send_json({"result": res, "state": build_state(agent_id, paths)})
                     return
 
                 if path == "/api/catalog/install":

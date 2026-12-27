@@ -31,6 +31,7 @@ from .config import (
     rmtree_safe,
     subprocess_env,
 )
+from .freefall import fetch_latest_freefall_release, find_freefall_binary, install_freefall
 from .skills import read_plugin_version
 
 VERSION_RE = re.compile(r"\bv?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)\b")
@@ -236,14 +237,77 @@ def _check_single_source(
                 base["message"] = "Could not compare PyPI versions"
             return base
 
+        if stype == "freefall-release":
+            binary = find_freefall_binary(home=home)
+            stored_tag = saved_commits.get(sid, "")
+            release = fetch_latest_freefall_release()
+            latest_tag = release.get("tag", "")
+            base["current"] = stored_tag or ("installed (unpinned)" if binary else "not installed")
+            base["latest"] = latest_tag or "unknown"
+            if not binary:
+                base["status"] = "missing"
+                base["message"] = "Not installed (use Catalog or Update to install verified release)"
+            elif stored_tag and latest_tag and stored_tag == latest_tag:
+                base["status"] = "up-to-date"
+                base["message"] = "Matches latest official GitHub release"
+            elif stored_tag and latest_tag and stored_tag != latest_tag:
+                base["status"] = "update-available"
+                base["message"] = f"Official release {latest_tag} available"
+            else:
+                base["status"] = "unknown"
+                base["message"] = "Click Update once to sync & pin release tag"
+            return base
+
         base["status"] = "error"
         base["message"] = f"Unsupported source type: {stype}"
         return base
     except urllib.error.URLError as exc:
+        if stype == "freefall-release":
+            binary = find_freefall_binary(home=home)
+            stored_tag = saved_commits.get(sid, "")
+            release = fetch_latest_freefall_release()
+            latest_tag = release.get("tag", "")
+            base["current"] = stored_tag or ("installed (unpinned)" if binary else "not installed")
+            base["latest"] = latest_tag or "unknown"
+            if not binary:
+                base["status"] = "missing"
+                base["message"] = "Not installed (use Catalog or Update to install verified release)"
+            elif stored_tag and latest_tag and stored_tag == latest_tag:
+                base["status"] = "up-to-date"
+                base["message"] = "Matches latest official GitHub release"
+            elif stored_tag and latest_tag and stored_tag != latest_tag:
+                base["status"] = "update-available"
+                base["message"] = f"Official release {latest_tag} available"
+            else:
+                base["status"] = "unknown"
+                base["message"] = "Click Update once to sync & pin release tag"
+            return base
+
         base["status"] = "error"
         base["message"] = f"Network error: {exc.reason}"
         return base
     except Exception as exc:
+        if stype == "freefall-release":
+            binary = find_freefall_binary(home=home)
+            stored_tag = saved_commits.get(sid, "")
+            release = fetch_latest_freefall_release()
+            latest_tag = release.get("tag", "")
+            base["current"] = stored_tag or ("installed (unpinned)" if binary else "not installed")
+            base["latest"] = latest_tag or "unknown"
+            if not binary:
+                base["status"] = "missing"
+                base["message"] = "Not installed (use Catalog or Update to install verified release)"
+            elif stored_tag and latest_tag and stored_tag == latest_tag:
+                base["status"] = "up-to-date"
+                base["message"] = "Matches latest official GitHub release"
+            elif stored_tag and latest_tag and stored_tag != latest_tag:
+                base["status"] = "update-available"
+                base["message"] = f"Official release {latest_tag} available"
+            else:
+                base["status"] = "unknown"
+                base["message"] = "Click Update once to sync & pin release tag"
+            return base
+
         base["status"] = "error"
         base["message"] = str(exc)
         return base
@@ -613,6 +677,22 @@ def _update_single_source(
             "latest": ver,
             "status": "up-to-date",
             "message": "Upgraded via uv tool upgrade",
+            "checked_at": _utc_now(),
+        }
+        return
+
+    if stype == "freefall-release":
+        existing_mcps = {m["name"]: bool(m["enabled"]) for m in adapter.list_mcps()}
+        was_enabled = existing_mcps.get("freefall", False)
+        res = install_freefall(adapter, log_fn, enable=was_enabled, force_download=True)
+        tag = str(res.get("tag") or "latest")
+        state["commits"][sid] = tag
+        state["results"][sid] = {
+            "id": sid,
+            "current": tag,
+            "latest": tag,
+            "status": "up-to-date",
+            "message": "Updated from official SHA256SUMS-verified release",
             "checked_at": _utc_now(),
         }
         return

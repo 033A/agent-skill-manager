@@ -8,7 +8,7 @@ from itertools import combinations
 from typing import Any
 
 from .adapters.base import AgentAdapter
-from .catalog import build_catalog_lookup, lookup_catalog_entry
+from .catalog import build_catalog_lookup, lookup_catalog_entry, resolve_plugin_equivalents
 from .config import AppPaths, atomic_write_json, find_bin, read_json_safe, validate_name
 
 SLUG_RE = re.compile(r"[^a-z0-9]+")
@@ -219,13 +219,18 @@ def compute_preset_union(
     skill_by_id = {s["id"]: s for s in skills}
     mcp_by_name = {m["name"]: m for m in mcps}
 
-    # Resolve plugins (with cross-agent fallback to skills on Codex)
+    # Resolve plugins (with capability-aware skill/MCP mapping on agents without plugins like Codex)
     for target in sorted(raw_plugins):
         matched_plugin = _match_plugin(target, plugins)
         if matched_plugin is not None:
             want_plugin_canonical.add(matched_plugin["name"])
-        elif not adapter.supports_plugins and target in skill_by_id:
-            want_skill_ids.add(target)
+        elif not adapter.supports_plugins:
+            eq_skills, eq_mcps = resolve_plugin_equivalents(target, skills, mcps, lookup)
+            if eq_skills or eq_mcps:
+                want_skill_ids.update(eq_skills)
+                want_mcp_names.update(eq_mcps)
+            else:
+                missing_items.append(_make_missing_record(target, "plugin", lookup))
         else:
             missing_items.append(_make_missing_record(target, "plugin", lookup))
 
@@ -301,15 +306,28 @@ def annotate_presets_missing(
     mcps: list[dict[str, Any]],
     catalog: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Attach `missing_items` and `est_tokens` metadata to each preset for UI chips."""
+    """Attach `missing_items`, `est_tokens`, and capability-aware `display_counts` for UI chips."""
     out: list[dict[str, Any]] = []
     for preset in presets:
         union = compute_preset_union([preset["id"]], presets, adapter, plugins, skills, mcps, catalog)
+        if adapter.supports_plugins:
+            display_counts = {
+                "plugins": len(preset.get("plugins") or []),
+                "skills": len(preset.get("skills") or []),
+                "mcps": len(preset.get("mcps") or []),
+            }
+        else:
+            display_counts = {
+                "plugins": 0,
+                "skills": len(union["skills"]),
+                "mcps": len(union["mcps"]),
+            }
         out.append(
             {
                 **preset,
                 "est_tokens": union["est_tokens"],
                 "missing_items": union["missing_items"],
+                "display_counts": display_counts,
             }
         )
     return out
@@ -320,21 +338,36 @@ def detect_active_presets(
     plugins: list[dict[str, Any]],
     skills: list[dict[str, Any]],
     mcps: list[dict[str, Any]],
+    adapter: AgentAdapter | None = None,
+    catalog: list[dict[str, Any]] | None = None,
 ) -> list[str]:
-    """Return exact single preset match, or smallest exact union (up to 3 presets)."""
+    """Return exact single preset match, or smallest exact union (up to 2 presets)."""
     enabled_plugins = {p["name"] for p in plugins if p["enabled"]}
     enabled_plugins_short = {p.get("short_name", p["name"]) for p in plugins if p["enabled"]}
     enabled_skills = {s["id"] for s in skills if s["enabled"]}
     enabled_mcps = {m["name"] for m in mcps if m["enabled"]}
+    pluginless_agent = adapter is not None and not adapter.supports_plugins
+    lookup = build_catalog_lookup(catalog or []) if pluginless_agent else {}
 
     def _matches_set(chosen: list[dict[str, Any]]) -> bool:
         p_set: set[str] = set()
         s_set: set[str] = set()
         m_set: set[str] = set()
         for preset in chosen:
-            p_set.update(preset.get("plugins") or [])
-            s_set.update(preset.get("skills") or [])
-            m_set.update(preset.get("mcps") or [])
+            if pluginless_agent:
+                for pname in preset.get("plugins") or []:
+                    eq_skills, eq_mcps = resolve_plugin_equivalents(pname, skills, mcps, lookup)
+                    s_set.update(eq_skills)
+                    m_set.update(eq_mcps)
+                matched_skills, _missing = _expand_skill_targets(set(preset.get("skills") or []), skills)
+                s_set.update(matched_skills)
+                m_set.update(preset.get("mcps") or [])
+            else:
+                p_set.update(preset.get("plugins") or [])
+                s_set.update(preset.get("skills") or [])
+                m_set.update(preset.get("mcps") or [])
+        if pluginless_agent:
+            return s_set == enabled_skills and m_set == enabled_mcps
         plugins_ok = (p_set == enabled_plugins) or (p_set == enabled_plugins_short)
         return plugins_ok and s_set == enabled_skills and m_set == enabled_mcps
 
