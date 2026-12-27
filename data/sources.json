@@ -1,0 +1,83 @@
+[
+  {
+    "id": "agy-cli",
+    "label": "Antigravity CLI (agy)",
+    "type": "agy-cli"
+  },
+  {
+    "id": "context-mode",
+    "label": "context-mode",
+    "type": "git-plugin",
+    "repo": "https://github.com/mksglu/context-mode.git",
+    "subpath": "plugins/claude-code",
+    "plugin": "context-mode"
+  },
+  {
+    "id": "caveman",
+    "label": "caveman",
+    "type": "git-caveman",
+    "repo": "https://github.com/JuliusBrussee/caveman.git",
+    "plugin": "caveman"
+  },
+  {
+    "id": "superpowers",
+    "label": "superpowers",
+    "type": "git-plugin",
+    "repo": "https://github.com/obra/superpowers.git",
+    "subpath": ".",
+    "plugin": "superpowers"
+  },
+  {
+    "id": "instagram-agent",
+    "label": "instagram-agent",
+    "type": "git-plugin",
+    "repo": "https://github.com/Jakeschincariol/instagram-agent-skill.git",
+    "subpath": ".",
+    "plugin": "instagram-agent"
+  },
+  {
+    "id": "ffmpeg-skill",
+    "label": "ffmpeg-skill",
+    "type": "npm-and-git-skill",
+    "npm_package": "ffmpeg-skill",
+    "repo": "https://github.com/kajisho5/ffmpeg-skill.git",
+    "skill_subpath": "skills/ffmpeg-skill",
+    "skill_name": "ffmpeg-skill"
+  },
+  {
+    "id": "openmotion",
+    "label": "openmotion",
+    "type": "git-skill",
+    "repo": "https://github.com/nexu-io/openmotion.git",
+    "skill_subpath": "skills/openmotion",
+    "skill_name": "openmotion"
+  },
+  {
+    "id": "taste-skill",
+    "label": "taste-skill (design + copy)",
+    "type": "git-multi-skill",
+    "repo": "https://github.com/Leonxlnx/taste-skill.git",
+    "mappings": {
+      "skills/taste-skill": "design-taste-frontend",
+      "skills/taste-copywriting": "taste-copywriting"
+    }
+  },
+  {
+    "id": "rembg",
+    "label": "rembg (uv tool)",
+    "type": "uv-tool",
+    "package": "rembg"
+  },
+  {
+    "id": "roblox-skills",
+    "label": "roblox-skills (4 Studio/map skills)",
+    "type": "git-multi-skill",
+    "repo": "https://github.com/EL4CTEO/roblox-skills.git",
+    "mappings": {
+      "skills/roblox-world-building": "roblox-world-building",
+      "skills/roblox-studio-mcp": "roblox-studio-mcp",
+      "skills/roblox-luau": "roblox-luau",
+      "skills/roblox-performance": "roblox-performance"
+    }
+  }
+]

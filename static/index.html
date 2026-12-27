@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>agent-skill-manager</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/favicon.svg" alt="" class="brand-icon" />
+        <div class="brand-text">
+          <h1>agent-skill-manager</h1>
+          <span class="brand-sub">Multi-agent skills, plugins &amp; MCP control panel</span>
+        </div>
+      </div>
+
+      <div id="agent-switcher" class="agent-switcher" role="group" aria-label="Switch AI agent"></div>
+
+      <div class="topbar-actions">
+        <label class="search-wrap" aria-label="Filter items">
+          <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="M10.5 10.5L14 14" stroke-linecap="round" />
+          </svg>
+          <input id="search-input" type="search" placeholder="Filter… (/)" autocomplete="off" />
+        </label>
+        <button id="refresh-btn" class="btn btn-ghost" type="button" title="Refresh state">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="btn-icon">
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Refresh
+        </button>
+      </div>
+    </header>
+
+    <div class="status-strip">
+      <div id="budget-pill" class="budget-pill" title="Estimated always-on context footprint">
+        <span class="budget-dot"></span>
+        <span id="budget-text">Loading…</span>
+      </div>
+      <span id="agent-status-note" class="agent-status-note"></span>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="manage">Skills &amp; Plugins</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="catalog">
+        Catalog
+        <span id="catalog-badge" class="tab-badge tab-badge-blue hidden">0</span>
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="updater">
+        Updater
+        <span id="updates-badge" class="tab-badge hidden">0</span>
+      </button>
+    </nav>
+
+    <main>
+      <section id="tab-manage" class="tab-panel active">
+        <div class="section-card presets-section">
+          <div class="section-head">
+            <div>
+              <h2>Composable Presets</h2>
+              <p class="section-hint">Toggle one or more presets to compute their union. Missing items never fail — install on demand from the catalog.</p>
+            </div>
+            <div class="presets-head-actions">
+              <label class="instant-toggle" title="Apply preset union immediately on every chip toggle">
+                <input id="instant-apply-toggle" type="checkbox" />
+                <span>Instant apply</span>
+              </label>
+              <button id="clear-minimal-btn" class="btn btn-sm btn-ghost" type="button">Clear / Minimal</button>
+              <button id="save-current-btn" class="btn btn-sm" type="button">+ Save Current</button>
+            </div>
+          </div>
+
+          <div id="presets-bar" class="presets-bar"></div>
+
+          <div id="union-preview" class="union-preview hidden">
+            <div class="union-preview-top">
+              <div class="union-summary">
+                <div class="union-title-row">
+                  <span class="union-label">Selected Union:</span>
+                  <strong id="union-names"></strong>
+                </div>
+                <div id="union-meta" class="union-meta"></div>
+              </div>
+              <div class="union-actions">
+                <button id="union-clear-btn" class="btn btn-sm btn-ghost" type="button">Clear</button>
+                <button id="union-install-all-btn" class="btn btn-sm hidden" type="button">Install All Missing</button>
+                <button id="union-apply-btn" class="btn btn-sm btn-primary" type="button">Apply Selection</button>
+              </div>
+            </div>
+            <div id="union-missing" class="union-missing hidden"></div>
+          </div>
+        </div>
+
+        <div id="plugins-card" class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>Plugins <span id="plugins-count" class="count-tag">0/0</span></h2>
+              <p id="plugins-hint" class="section-hint">Managed via agent plugin controls.</p>
+            </div>
+          </div>
+          <div id="plugins-list" class="item-list"></div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>MCP Servers <span id="mcps-count" class="count-tag">0/0</span></h2>
+              <p id="mcps-hint" class="section-hint">Preserves server definitions when disabled.</p>
+            </div>
+          </div>
+          <div id="mcps-list" class="item-list"></div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>Standalone Skills <span id="skills-count" class="count-tag">0/0</span></h2>
+              <p id="skills-hint" class="section-hint">Moved atomically between <code>skills/</code> and <code>skills-disabled/</code> (symlinks preserved).</p>
+            </div>
+            <div class="pill-filters" role="group" aria-label="Skill status filter">
+              <button class="pill active" data-skill-filter="all" type="button">All</button>
+              <button class="pill" data-skill-filter="enabled" type="button">Enabled</button>
+              <button class="pill" data-skill-filter="disabled" type="button">Disabled</button>
+            </div>
+          </div>
+          <div id="skills-list" class="item-list"></div>
+        </div>
+      </section>
+
+      <section id="tab-catalog" class="tab-panel">
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>Curated Skill Catalog</h2>
+              <p class="section-hint">Install any skill, plugin, or MCP on demand for <strong id="catalog-agent-label">Antigravity</strong>. Items install <strong>disabled by default</strong> to keep context lean.</p>
+            </div>
+            <div class="catalog-controls">
+              <div class="pill-filters" role="group" aria-label="Tier filter">
+                <button class="pill active" data-tier-filter="all" type="button">All</button>
+                <button class="pill" data-tier-filter="extra-high" type="button">Extra High</button>
+                <button class="pill" data-tier-filter="high" type="button">High</button>
+                <button class="pill" data-tier-filter="medium" type="button">Medium</button>
+                <button class="pill" data-tier-filter="low" type="button">Low</button>
+              </div>
+              <select id="category-select" class="select-input" aria-label="Filter by category">
+                <option value="all">All categories</option>
+              </select>
+            </div>
+          </div>
+          <div id="catalog-container" class="catalog-container"></div>
+        </div>
+      </section>
+
+      <section id="tab-updater" class="tab-panel">
+        <div class="section-card">
+          <div class="section-head updater-head">
+            <div>
+              <h2>Tracked Sources</h2>
+              <p class="section-hint">Auto-backs up <code id="backup-hint">~/.gemini/config/</code> before applying updates. <span id="last-checked">Never checked.</span></p>
+            </div>
+            <div class="updater-actions">
+              <button id="check-updates-btn" class="btn" type="button">Check for Updates</button>
+              <button id="update-all-btn" class="btn btn-primary" type="button">Update All</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="sources-table">
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Type</th>
+                  <th>Current</th>
+                  <th>Latest</th>
+                  <th>Status</th>
+                  <th class="col-action">Action</th>
+                </tr>
+              </thead>
+              <tbody id="sources-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-head">
+            <div class="log-head">
+              <h2>Live Job Log</h2>
+              <span id="job-status-pill" class="status-pill status-idle">Idle</span>
+            </div>
+            <button id="clear-log-btn" class="btn btn-sm btn-ghost" type="button">Clear</button>
+          </div>
+          <pre id="update-log" class="log-terminal">Ready. Click "Check for Updates", "Update", or "Install" on any item.</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="preset-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" data-close-modal></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-title">Save Preset</h3>
+        <button class="icon-btn" type="button" data-close-modal aria-label="Close">×</button>
+      </div>
+      <form id="preset-form">
+        <input type="hidden" id="preset-id-input" />
+        <label class="field">
+          <span>Name</span>
+          <input id="preset-name-input" type="text" required placeholder="e.g. Research & Writing" />
+        </label>
+        <label class="field">
+          <span>Description</span>
+          <input id="preset-desc-input" type="text" placeholder="Short note about when to use this preset" />
+        </label>
+        <div class="modal-grid">
+          <div class="check-group">
+            <div class="check-group-title">Plugins</div>
+            <div id="preset-plugins-checks" class="check-list"></div>
+          </div>
+          <div class="check-group">
+            <div class="check-group-title">Standalone Skills</div>
+            <div id="preset-skills-checks" class="check-list"></div>
+          </div>
+          <div class="check-group">
+            <div class="check-group-title">MCP Servers</div>
+            <div id="preset-mcps-checks" class="check-list"></div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button id="preset-delete-btn" class="btn btn-danger hidden" type="button">Delete</button>
+          <div class="modal-foot-right">
+            <button class="btn btn-ghost" type="button" data-close-modal>Cancel</button>
+            <button class="btn btn-primary" type="submit">Save Preset</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="install-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="install-modal-title">
+    <div class="modal-backdrop" data-close-install></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="log-head">
+          <h3 id="install-modal-title">Installing…</h3>
+          <span id="install-status-pill" class="status-pill status-idle">Idle</span>
+        </div>
+        <button class="icon-btn" type="button" data-close-install aria-label="Close">×</button>
+      </div>
+      <pre id="install-log" class="log-terminal"></pre>
+      <div class="modal-foot" style="margin-top: 12px;">
+        <span class="section-hint">Items install disabled by default so context stays lean.</span>
+        <div class="modal-foot-right">
+          <button id="install-close-btn" class="btn btn-primary" type="button" data-close-install>Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

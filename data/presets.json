@@ -1,0 +1,224 @@
+[
+  {
+    "id": "minimal",
+    "name": "Minimal / Clean",
+    "description": "Lowest context footprint: context-mode only.",
+    "builtin": true,
+    "plugins": [
+      "context-mode"
+    ],
+    "skills": [],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "coding",
+    "name": "Coding",
+    "description": "Dev workflow essentials: context compression, terse replies, and superpowers lifecycle.",
+    "builtin": true,
+    "plugins": [
+      "caveman",
+      "context-mode",
+      "superpowers"
+    ],
+    "skills": [],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "ai-training",
+    "name": "AI Training",
+    "description": "Focused ML/training workflow with context compression and terse replies only.",
+    "builtin": true,
+    "plugins": [
+      "caveman",
+      "context-mode"
+    ],
+    "skills": [],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "plan-review",
+    "name": "Plan & Review",
+    "description": "Interactive plan review with Plannotator, context-mode, and superpowers.",
+    "builtin": true,
+    "plugins": [
+      "context-mode",
+      "plannotator",
+      "superpowers"
+    ],
+    "skills": [],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "ui-polish",
+    "name": "UI Polish",
+    "description": "Frontend art direction, layout framing, and plain-language interface copywriting.",
+    "builtin": true,
+    "plugins": [
+      "context-mode"
+    ],
+    "skills": [
+      "design-taste-frontend",
+      "taste-copywriting"
+    ],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "figma-to-code",
+    "name": "Figma → Code",
+    "description": "Figma plugin with Taste frontend direction and copywriting skills.",
+    "builtin": true,
+    "plugins": [
+      "context-mode",
+      "figma"
+    ],
+    "skills": [
+      "design-taste-frontend",
+      "taste-copywriting"
+    ],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "reels-marketing",
+    "name": "Reels & Marketing",
+    "description": "Short-form video, HyperFrames, OpenMotion MCP + skill, FFmpeg, Instagram agent, and rembg.",
+    "builtin": true,
+    "plugins": [
+      "instagram-agent"
+    ],
+    "skills": [
+      "ffmpeg-skill",
+      "hyperframes",
+      "hyperframes-cli",
+      "hyperframes-registry",
+      "media-use",
+      "openmotion",
+      "reverse-any-video",
+      "style-sampling"
+    ],
+    "mcps": [
+      "openmotion"
+    ],
+    "tools": [
+      "rembg"
+    ]
+  },
+  {
+    "id": "youtube-shorts",
+    "name": "YouTube & Shorts",
+    "description": "YouTube Agent Skill, YouTube MCP, Claude Shorts, Video Shotcraft, Herk Edit Kit, and FFmpeg.",
+    "builtin": true,
+    "plugins": [
+      "youtube-agent-skill"
+    ],
+    "skills": [
+      "claude-shorts",
+      "ffmpeg-skill",
+      "herk-edit-kit",
+      "video-shotcraft"
+    ],
+    "mcps": [
+      "youtube-mcp"
+    ],
+    "tools": []
+  },
+  {
+    "id": "motion-remotion",
+    "name": "Motion & Remotion",
+    "description": "OpenMotion, OpenMontage, Remotion Skills, and Stickman Director for programmatic video.",
+    "builtin": true,
+    "plugins": [],
+    "skills": [
+      "openmontage",
+      "openmotion",
+      "remotion-skills",
+      "stickman-director"
+    ],
+    "mcps": [
+      "openmotion"
+    ],
+    "tools": []
+  },
+  {
+    "id": "roblox-maps",
+    "name": "Roblox Maps",
+    "description": "Roblox Studio MCP + world-building, Luau, Studio MCP, and performance skills.",
+    "builtin": true,
+    "plugins": [
+      "caveman",
+      "context-mode"
+    ],
+    "skills": [
+      "roblox-luau",
+      "roblox-performance",
+      "roblox-studio-mcp",
+      "roblox-world-building"
+    ],
+    "mcps": [
+      "Roblox_Studio"
+    ],
+    "tools": []
+  },
+  {
+    "id": "blender-3d",
+    "name": "3D / Blender",
+    "description": "3D modeling, materials, rigging, lighting, and Blender export workflows.",
+    "builtin": true,
+    "plugins": [
+      "context-mode"
+    ],
+    "skills": [
+      "blender-skills"
+    ],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "trend-research",
+    "name": "Trend Research",
+    "description": "Live 30-day trend synthesis, Apify scraping MCP, and NotebookLM ingestion.",
+    "builtin": true,
+    "plugins": [],
+    "skills": [
+      "anything-to-notebooklm",
+      "last30days"
+    ],
+    "mcps": [
+      "apify"
+    ],
+    "tools": []
+  },
+  {
+    "id": "ecommerce-ads",
+    "name": "E-Commerce & Ads",
+    "description": "Store conversion ops, pricing analysis, and paid-media audit workflows.",
+    "builtin": true,
+    "plugins": [],
+    "skills": [
+      "claude-ads",
+      "ecommerce-skills"
+    ],
+    "mcps": [],
+    "tools": []
+  },
+  {
+    "id": "automation-meta",
+    "name": "Automation & Meta",
+    "description": "n8n workflow building, skill discovery/management, and CLI-Anything generation.",
+    "builtin": true,
+    "plugins": [],
+    "skills": [
+      "cli-anything",
+      "find-skills",
+      "n8n-skills",
+      "skills"
+    ],
+    "mcps": [],
+    "tools": []
+  }
+]

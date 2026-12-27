@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime state, backups, and local overrides
+data/updater_state.json
+updater_state.json
+claude_disabled_mcps.json
+backups/
+*.bak
+*.log
+*.pid
+*.tmp
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/

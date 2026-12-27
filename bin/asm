@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve real script directory portably across Linux and macOS symlinks
+resolve_source_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [ -L "$src" ]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="${dir}/${src}"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+SCRIPT_DIR="$(resolve_source_dir)"
+APP_DIR="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
+
+PORT="${ASM_PORT:-${AGY_MANAGER_PORT:-8742}}"
+OPEN_UI=1
+ACTION="start"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+LOG_FILE="${RUNTIME_DIR}/agent-skill-manager-${PORT}.log"
+PID_FILE="${RUNTIME_DIR}/agent-skill-manager-${PORT}.pid"
+
+usage() {
+  cat <<EOF
+Usage: asm [OPTIONS]  (alias: agy-manager)
+
+Options:
+  --port <N>    Port on 127.0.0.1 (default: ${PORT})
+  --no-open     Start server without opening a window
+  --status      Check if server is running
+  --stop        Stop running server
+  -h, --help    Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --port)
+      PORT="$2"
+      LOG_FILE="${RUNTIME_DIR}/agent-skill-manager-${PORT}.log"
+      PID_FILE="${RUNTIME_DIR}/agent-skill-manager-${PORT}.pid"
+      shift 2
+      ;;
+    --no-open)
+      OPEN_UI=0
+      shift
+      ;;
+    --status)
+      ACTION="status"
+      shift
+      ;;
+    --stop)
+      ACTION="stop"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+URL="http://127.0.0.1:${PORT}"
+
+is_healthy() {
+  curl -sf "${URL}/api/health" >/dev/null 2>&1
+}
+
+if [[ "$ACTION" == "status" ]]; then
+  if is_healthy; then
+    echo "agent-skill-manager is running at ${URL}"
+    exit 0
+  fi
+  echo "agent-skill-manager is not running on ${URL}"
+  exit 1
+fi
+
+if [[ "$ACTION" == "stop" ]]; then
+  if is_healthy; then
+    curl -sf -X POST "${URL}/api/shutdown" >/dev/null 2>&1 || true
+    for _ in $(seq 1 20); do
+      if ! is_healthy; then
+        break
+      fi
+      sleep 0.1
+    done
+  fi
+  if [[ -f "$PID_FILE" ]]; then
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      sleep 0.2
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+  echo "agent-skill-manager stopped"
+  exit 0
+fi
+
+open_window() {
+  local cache_dir="${XDG_CACHE_HOME:-${HOME}/.cache}/agent-skill-manager-browser"
+  local edge=""
+  if [[ -x "/opt/microsoft/msedge/microsoft-edge" ]]; then
+    edge="/opt/microsoft/msedge/microsoft-edge"
+  elif command -v microsoft-edge >/dev/null 2>&1; then
+    edge="$(command -v microsoft-edge)"
+  elif command -v microsoft-edge-stable >/dev/null 2>&1; then
+    edge="$(command -v microsoft-edge-stable)"
+  fi
+
+  if [[ -n "$edge" ]]; then
+    nohup "$edge" --app="$URL" --class=agent-skill-manager --user-data-dir="$cache_dir" >/dev/null 2>&1 &
+    return 0
+  fi
+
+  for browser in google-chrome chromium chromium-browser brave-browser; do
+    if command -v "$browser" >/dev/null 2>&1; then
+      nohup "$browser" --app="$URL" >/dev/null 2>&1 &
+      return 0
+    fi
+  done
+
+  if command -v flatpak >/dev/null 2>&1 && flatpak info com.brave.Browser >/dev/null 2>&1; then
+    nohup flatpak run com.brave.Browser --app="$URL" >/dev/null 2>&1 &
+    return 0
+  fi
+
+  if command -v open >/dev/null 2>&1; then
+    nohup open "$URL" >/dev/null 2>&1 &
+    return 0
+  fi
+
+  if command -v xdg-open >/dev/null 2>&1; then
+    nohup xdg-open "$URL" >/dev/null 2>&1 &
+    return 0
+  fi
+
+  echo "Open ${URL} in your browser."
+}
+
+if ! is_healthy; then
+  nohup python3 "${APP_DIR}/server.py" --port "$PORT" >"$LOG_FILE" 2>&1 &
+  echo $! > "$PID_FILE"
+  for _ in $(seq 1 35); do
+    if is_healthy; then
+      break
+    fi
+    sleep 0.15
+  done
+  if ! is_healthy; then
+    echo "Failed to start agent-skill-manager on ${URL}. Log:" >&2
+    cat "$LOG_FILE" >&2 || true
+    exit 1
+  fi
+fi
+
+if [[ "$OPEN_UI" -eq 1 ]]; then
+  open_window
+fi
+echo "agent-skill-manager running at ${URL}"
