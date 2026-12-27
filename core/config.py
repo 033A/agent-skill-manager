@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,11 +22,17 @@ MAX_AUTO_BACKUPS = 10
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._@-]+$")
 
 
-def _xdg_dir(env_var: str, fallback: Path) -> Path:
+def is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def _env_dir(env_var: str, fallback: Path) -> Path:
     raw = os.environ.get(env_var, "").strip()
     if raw:
         candidate = Path(raw)
-        if candidate.is_absolute():
+        if candidate.is_absolute() or (
+            is_windows() and len(raw) >= 3 and raw[1] == ":" and raw[2] in ("\\", "/")
+        ):
             return candidate
     return fallback
 
@@ -84,25 +91,42 @@ def default_paths(
     xdg_data_home: Path | None = None,
     app_dir: Path | None = None,
 ) -> AppPaths:
-    """Construct AppPaths using Path.home() and XDG base directories."""
+    """Construct AppPaths using Path.home() and platform config/state directories."""
     resolved_home = (home or Path.home()).resolve()
     resolved_app = (app_dir or APP_DIR).resolve()
     data_dir = resolved_app / "data"
     static_dir = resolved_app / "static"
 
-    if xdg_config_home is not None:
-        cfg_base = xdg_config_home.resolve()
-    elif home is not None:
-        cfg_base = resolved_home / ".config"
-    else:
-        cfg_base = _xdg_dir("XDG_CONFIG_HOME", resolved_home / ".config")
+    if is_windows():
+        default_cfg_base = resolved_home / "AppData" / "Roaming"
+        default_state_base = resolved_home / "AppData" / "Local"
+        if xdg_config_home is not None:
+            cfg_base = xdg_config_home.resolve()
+        elif home is not None:
+            cfg_base = default_cfg_base
+        else:
+            cfg_base = _env_dir("APPDATA", default_cfg_base)
 
-    if xdg_state_home is not None:
-        state_base = xdg_state_home.resolve()
-    elif home is not None:
-        state_base = resolved_home / ".local" / "state"
+        if xdg_state_home is not None:
+            state_base = xdg_state_home.resolve()
+        elif home is not None:
+            state_base = default_state_base
+        else:
+            state_base = _env_dir("LOCALAPPDATA", default_state_base)
     else:
-        state_base = _xdg_dir("XDG_STATE_HOME", resolved_home / ".local" / "state")
+        if xdg_config_home is not None:
+            cfg_base = xdg_config_home.resolve()
+        elif home is not None:
+            cfg_base = resolved_home / ".config"
+        else:
+            cfg_base = _env_dir("XDG_CONFIG_HOME", resolved_home / ".config")
+
+        if xdg_state_home is not None:
+            state_base = xdg_state_home.resolve()
+        elif home is not None:
+            state_base = resolved_home / ".local" / "state"
+        else:
+            state_base = _env_dir("XDG_STATE_HOME", resolved_home / ".local" / "state")
 
     # xdg_data_home accepted for symmetry/future extensions
     _ = xdg_data_home
@@ -142,7 +166,7 @@ def resolve_bin(name: str, fallbacks: list[Path] | None = None) -> str:
     if found:
         return found
     for candidate in fallbacks or []:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if candidate.is_file() and (is_windows() or os.access(candidate, os.X_OK)):
             return str(candidate)
     return name
 
@@ -153,13 +177,28 @@ def find_bin(name: str, home: Path | None = None) -> str | None:
     found = shutil.which(name)
     if found:
         return found
-    for candidate in (
-        base / ".local" / "bin" / name,
-        base / ".cargo" / "bin" / name,
-        base / ".npm-global" / "bin" / name,
-    ):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
+    extra_path = subprocess_env(base).get("PATH")
+    if extra_path:
+        found = shutil.which(name, path=extra_path)
+        if found:
+            return found
+    dirs = [
+        base / ".local" / "bin",
+        base / ".cargo" / "bin",
+        base / ".npm-global" / "bin",
+    ]
+    if is_windows():
+        appdata = os.environ.get("APPDATA", "").strip()
+        dirs.append(Path(appdata) / "npm" if appdata else base / "AppData" / "Roaming" / "npm")
+        dirs.append(base / ".npm-global")
+        suffixes: tuple[str, ...] = ("", ".exe", ".cmd", ".bat")
+    else:
+        suffixes = ("",)
+    for directory in dirs:
+        for suffix in suffixes:
+            candidate = directory / f"{name}{suffix}"
+            if candidate.is_file() and (is_windows() or os.access(candidate, os.X_OK)):
+                return str(candidate)
     return None
 
 
@@ -175,10 +214,14 @@ def validate_name(name: str, label: str = "name") -> str:
 
 
 def subprocess_env(home: Path | None = None) -> dict[str, str]:
-    """Return process env with ~/.local/bin and ~/.cargo/bin on PATH."""
+    """Return process env with user-local bin directories on PATH."""
     base = home or Path.home()
     env = os.environ.copy()
     extra = [str(base / ".local" / "bin"), str(base / ".cargo" / "bin")]
+    if is_windows():
+        appdata = env.get("APPDATA", "").strip()
+        npm_dir = Path(appdata) / "npm" if appdata else base / "AppData" / "Roaming" / "npm"
+        extra.extend([str(npm_dir), str(base / ".npm-global")])
     current = env.get("PATH", "")
     parts = [p for p in current.split(os.pathsep) if p]
     for path in reversed(extra):
@@ -186,6 +229,105 @@ def subprocess_env(home: Path | None = None) -> dict[str, str]:
             parts.insert(0, path)
     env["PATH"] = os.pathsep.join(parts)
     return env
+
+
+def _clear_readonly_tree(path: Path) -> None:
+    """Ensure read-only files and directories are writable (e.g. .git objects on Windows)."""
+    if path.is_symlink():
+        return
+    if path.is_dir():
+        for root, dirnames, filenames in os.walk(path, topdown=True):
+            root_path = Path(root)
+            try:
+                os.chmod(root_path, os.stat(root_path).st_mode | stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            except OSError:
+                pass
+            for name in dirnames:
+                p = root_path / name
+                try:
+                    os.chmod(p, os.stat(p, follow_symlinks=False).st_mode | stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+                except OSError:
+                    pass
+            for name in filenames:
+                p = root_path / name
+                try:
+                    os.chmod(p, os.stat(p, follow_symlinks=False).st_mode | stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
+    elif path.exists():
+        try:
+            os.chmod(path, os.stat(path, follow_symlinks=False).st_mode | stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+
+
+def rmtree_safe(path: Path, ignore_errors: bool = False) -> None:
+    """Remove a directory tree or symlink, clearing read-only attributes on Windows."""
+    if not os.path.lexists(path):
+        return
+    if path.is_symlink():
+        path.unlink(missing_ok=True)
+        return
+
+    def _handle_ro(func: Any, target: str, _exc: Any) -> None:
+        try:
+            current = os.stat(target, follow_symlinks=False).st_mode
+            os.chmod(target, current | stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+        func(target)
+
+    try:
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_handle_ro)
+        else:
+            shutil.rmtree(path, onerror=_handle_ro)
+    except OSError:
+        if not ignore_errors:
+            raise
+
+
+def copytree_safe(src: Path, dst: Path, ignore: Any = None) -> Path:
+    """Copy directory tree, avoiding symlink privilege errors on Windows."""
+    use_symlinks = not is_windows()
+    try:
+        return Path(shutil.copytree(src, dst, symlinks=use_symlinks, ignore=ignore))
+    except OSError:
+        if not use_symlinks:
+            raise
+        rmtree_safe(dst, ignore_errors=True)
+        return Path(shutil.copytree(src, dst, symlinks=False, ignore=ignore))
+
+
+def move_dir_safe(src: Path, dst: Path) -> None:
+    """Move a directory or symlink safely across POSIX and Windows."""
+    try:
+        os.replace(src, dst)
+        return
+    except OSError:
+        pass
+
+    if src.is_symlink() and not is_windows():
+        target = os.readlink(src)
+        os.symlink(target, dst)
+        src.unlink()
+        return
+
+    try:
+        shutil.move(str(src), str(dst))
+        return
+    except OSError:
+        pass
+
+    _clear_readonly_tree(src)
+    try:
+        os.replace(src, dst)
+        return
+    except OSError:
+        pass
+
+    copytree_safe(src, dst)
+    rmtree_safe(src)
 
 
 def read_json_safe(path: Path, default: Any = None) -> Any:
@@ -199,14 +341,16 @@ def read_json_safe(path: Path, default: Any = None) -> Any:
 
 
 def atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
-    """Write text atomically via sibling temp file, preserving existing mode if unspecified."""
-    existing_mode: int | None = None
-    if mode is None and path.exists():
-        try:
-            existing_mode = stat.S_IMODE(path.stat().st_mode)
-        except OSError:
-            existing_mode = None
-    target_mode = mode if mode is not None else existing_mode
+    """Write text atomically via sibling temp file, preserving POSIX mode when applicable."""
+    target_mode: int | None = None
+    if not is_windows():
+        existing_mode: int | None = None
+        if mode is None and path.exists():
+            try:
+                existing_mode = stat.S_IMODE(path.stat().st_mode)
+            except OSError:
+                existing_mode = None
+        target_mode = mode if mode is not None else existing_mode
 
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
@@ -215,7 +359,7 @@ def atomic_write_text(path: Path, text: str, mode: int | None = None) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        if target_mode is not None:
+        if target_mode is not None and not is_windows():
             try:
                 os.chmod(tmp_name, target_mode)
             except OSError:

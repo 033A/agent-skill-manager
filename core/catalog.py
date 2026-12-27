@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -10,7 +11,17 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .adapters.base import AgentAdapter
-from .config import AppPaths, atomic_write_json, find_bin, read_json_safe, subprocess_env
+from .config import (
+    AppPaths,
+    atomic_write_json,
+    copytree_safe,
+    find_bin,
+    is_windows,
+    move_dir_safe,
+    read_json_safe,
+    rmtree_safe,
+    subprocess_env,
+)
 
 TIER_ORDER = ("extra-high", "high", "medium", "low")
 
@@ -157,7 +168,7 @@ def _stream_cmd(
 
 
 def _clone_shallow(repo: str, dest: Path, log_fn: Callable[[str, str], None], home: Path) -> str:
-    git_bin = find_bin("git", home) or "git"
+    git_bin = find_bin("git", home) or shutil.which("git") or "git"
     code = _stream_cmd(
         [git_bin, "clone", "--depth", "1", "--single-branch", repo, str(dest)],
         log_fn,
@@ -217,14 +228,14 @@ def _copy_skill_to_adapter(
         dst = existing_path
     tmp = dst.parent / f".{skill_name}.asm-tmp"
     if tmp.exists():
-        shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(src_dir, tmp, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        rmtree_safe(tmp, ignore_errors=True)
+    copytree_safe(src_dir, tmp, ignore=shutil.ignore_patterns(".git"))
     if dst.exists() or dst.is_symlink():
         if dst.is_symlink():
             dst.unlink()
         else:
-            shutil.rmtree(dst)
-    tmp.rename(dst)
+            rmtree_safe(dst)
+    move_dir_safe(tmp, dst)
     state_lbl = "enabled" if (dst.parent == enabled_dir) else "disabled"
     log_fn("ok", f"Installed skill {skill_name} ({state_lbl}) at {dst}")
     return dst
@@ -264,8 +275,8 @@ def _install_plugin_for_adapter(
         plugins_dir.mkdir(parents=True, exist_ok=True)
         dst = plugins_dir / plugin_name
         if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(target, dst, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+            rmtree_safe(dst)
+        copytree_safe(target, dst, ignore=shutil.ignore_patterns(".git"))
         settings = read_json_safe(adapter.paths.claude_settings_file, {})
         if not isinstance(settings, dict):
             settings = {}
@@ -335,7 +346,11 @@ def install_catalog_entry(
             npm_bin = find_bin("npm", home)
             if not npm_bin:
                 raise RuntimeError("`npm` is not installed")
-            prefix = str(home / ".local")
+            if is_windows():
+                appdata = os.environ.get("APPDATA", "").strip()
+                prefix = str(Path(appdata) / "npm" if appdata else home / "AppData" / "Roaming" / "npm")
+            else:
+                prefix = str(home / ".local")
             pkg = str(entry["npm_package"])
             code = _stream_cmd(
                 [npm_bin, "install", "--prefix", prefix, "-g", pkg],
@@ -397,4 +412,4 @@ def install_catalog_entry(
 
         raise RuntimeError(f"Unsupported install method: {method}")
     finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        rmtree_safe(tmp_dir, ignore_errors=True)

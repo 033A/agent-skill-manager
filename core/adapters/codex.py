@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import AppPaths, find_bin, validate_name
+from ..config import AppPaths, copytree_safe, find_bin, validate_name
 from ..skills import find_skill_in_roots, list_skills_in_roots, toggle_skill_in_roots
 from ..toml_editor import parse_codex_mcps, set_codex_mcp_enabled, upsert_codex_mcp_server
 from .base import AgentAdapter
@@ -94,10 +94,9 @@ class CodexAdapter(AgentAdapter):
             (self.codex_skills_disabled_dir, "codex-skills-disabled"),
         ):
             if dir_path.is_dir():
-                shutil.copytree(
+                copytree_safe(
                     dir_path,
                     dest / name,
-                    symlinks=True,
                     ignore=shutil.ignore_patterns(".git"),
                 )
         self._prune_backups()

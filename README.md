@@ -8,7 +8,14 @@ Lightweight, zero-dependency local control panel for managing **skills**, **plug
 
 ## Screenshots
 
-> _Screenshot placeholder: add screenshots of the Agent Switcher, Composable Presets union preview, and Catalog tab in `docs/screenshots/`._
+![Agent Switcher, Composable Presets union preview, and Plugins](docs/screenshots/presets-overview.jpg)
+*Top-bar agent switcher, multi-select composable presets with live token union preview, and native plugin toggles.*
+
+![MCP Servers and Standalone Skills](docs/screenshots/mcp-and-skills.jpg)
+*MCP server toggles (preserving configs) and standalone skills with symlink indicators and token footprints.*
+
+![Updater Tab](docs/screenshots/updater.jpg)
+*Tracked sources updater with current/latest versions, commit SHAs, status pills, and one-click updates.*
 
 ## Features
 
@@ -28,8 +35,8 @@ Lightweight, zero-dependency local control panel for managing **skills**, **plug
 - **Security & Privacy**:
   - Strictly binds to `127.0.0.1` with Origin checks.
   - Never exposes MCP environment variable values (only `env_keys`).
-  - Uses `Path.home()` and XDG base directories everywhere with zero hardcoded personal paths.
-  - Preserves file permissions (e.g., `0600` on Claude settings/sidecar).
+  - Uses `Path.home()` and platform directories (`$XDG_CONFIG_HOME` / `$XDG_STATE_HOME` on Linux/macOS; `%APPDATA%\agent-skill-manager` / `%LOCALAPPDATA%\agent-skill-manager` on Windows) with zero hardcoded personal paths.
+  - Preserves POSIX file permissions (e.g., `0600` on Claude settings/sidecar) while leaving Windows ACLs untouched.
 
 ## Pre-Configured Composable Presets
 
@@ -55,7 +62,7 @@ Lightweight, zero-dependency local control panel for managing **skills**, **plug
 Requires **Python 3.11+**.
 
 ```bash
-git clone https://github.com/<your-username>/agent-skill-manager.git
+git clone https://github.com/033A/agent-skill-manager.git
 cd agent-skill-manager
 ./install.sh
 ```
@@ -74,18 +81,47 @@ Options for `./install.sh`:
 - `--bin-dir <DIR>` — Custom directory for `asm` / `agy-manager` symlinks (default: `$XDG_BIN_HOME` or `~/.local/bin`)
 - `--no-desktop` — Skip installing the Linux `.desktop` launcher and icon
 
+## Quickstart (Windows 10 / 11)
+
+Requires **Python 3.11+**.
+
+```powershell
+git clone https://github.com/033A/agent-skill-manager.git
+cd agent-skill-manager
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Launch the control panel from any terminal (or via the Start Menu shortcut):
+
+```powershell
+asm              # Start server + open Edge/Chrome app window (alias: agy-manager)
+asm --no-open    # Start server only (http://127.0.0.1:8742)
+asm --port 8750  # Custom loopback port
+asm --status     # Check if running
+asm --stop       # Stop running server
+```
+
+Options for `install.ps1`:
+- `-BinDir <DIR>` — Custom directory for `asm.cmd` / `agy-manager.cmd` shims (default: `%LOCALAPPDATA%\agent-skill-manager\bin`)
+- `-NoShortcut` — Skip creating the Start Menu shortcut
+
+Windows stores user config and state under `%APPDATA%\agent-skill-manager` and `%LOCALAPPDATA%\agent-skill-manager`. App-mode windows automatically use Microsoft Edge (`msedge.exe --app=`) or Google Chrome (`chrome.exe --app=`), falling back to the default browser.
+
 ## Project Layout
 
 ```text
 bin/asm                Portable launcher script (Linux & macOS)
-install.sh             Installer creating `asm` & `agy-manager` symlinks
+bin/asm.cmd            Windows batch launcher
+install.sh             Linux/macOS installer creating `asm` & `agy-manager` symlinks
+install.ps1            Windows installer creating `asm.cmd` & `agy-manager.cmd` shims
 server.py              Loopback HTTP API & SSE job streamer
 core/
-  config.py            XDG paths, atomic I/O, validation
-  skills.py            SKILL.md frontmatter parser & atomic symlink-preserving toggle
+  config.py            Platform paths (XDG / AppData), atomic I/O, safe FS helpers
+  launcher.py          Cross-platform server lifecycle & app-mode browser launcher
+  skills.py            SKILL.md frontmatter parser & safe skill toggling
   toml_editor.py       Comment-preserving TOML editor for Codex config.toml
   catalog.py           Curated catalog enrichment & install-on-demand runner
-  presets.py           Multi-select union, preview, apply, and XDG CRUD
+  presets.py           Multi-select union, preview, apply, and user-config CRUD
   updater.py           Source update checker & unified SSE JobManager
   adapters/
     antigravity.py     Google Antigravity adapter
@@ -95,8 +131,9 @@ data/
   catalog.json         Curated skills/plugins/MCPs (Extra High / High / Medium / Low)
   presets.json         14 built-in composable presets
   sources.json         Tracked update sources
+docs/screenshots/      UI screenshots embedded in README
 static/                Vanilla HTML/CSS/JS frontend
-tests/test_manager.py  Isolated unittest suite (uses temp HOME/XDG)
+tests/test_manager.py  Isolated unittest suite (uses temp HOME/XDG + win32 mocks)
 ```
 
 ## Running Tests

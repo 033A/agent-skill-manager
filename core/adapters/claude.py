@@ -7,7 +7,7 @@ import stat
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import AppPaths, atomic_write_json, find_bin, read_json_safe, validate_name
+from ..config import AppPaths, atomic_write_json, copytree_safe, find_bin, is_windows, read_json_safe, validate_name
 from ..skills import (
     find_skill_in_roots,
     list_skills_in_roots,
@@ -21,7 +21,9 @@ from .base import AgentAdapter
 IGNORED_PLUGIN_DIRS = {"cache", "marketplaces", "repos", "temp", "tmp"}
 
 
-def _file_mode_or_default(path: Path, default: int = 0o600) -> int:
+def _file_mode_or_default(path: Path, default: int = 0o600) -> int | None:
+    if is_windows():
+        return None
     if path.exists():
         try:
             return stat.S_IMODE(path.stat().st_mode)
@@ -378,10 +380,9 @@ class ClaudeAdapter(AgentAdapter):
             (self.plugins_dir, "plugins"),
         ):
             if dir_path.is_dir():
-                shutil.copytree(
+                copytree_safe(
                     dir_path,
                     dest / name,
-                    symlinks=True,
                     ignore=shutil.ignore_patterns(".git"),
                 )
         self._prune_backups()

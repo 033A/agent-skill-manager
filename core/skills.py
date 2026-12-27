@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .config import validate_name
+from .config import move_dir_safe, validate_name
 
 
 def _strip_quotes(value: str) -> str:
@@ -301,5 +301,5 @@ def toggle_skill_in_roots(
             f"Skill {safe!r} exists in both skills/ and skills-disabled/; refusing to overwrite"
         )
 
-    os.rename(src, dst)
+    move_dir_safe(src, dst)
     return {"id": safe, "enabled": enable, "changed": True, "path": str(dst), "scope": scope}

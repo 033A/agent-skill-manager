@@ -23,8 +23,12 @@ from .catalog import install_catalog_entry, load_catalog
 from .config import (
     AppPaths,
     atomic_write_json,
+    copytree_safe,
     find_bin,
+    is_windows,
+    move_dir_safe,
     read_json_safe,
+    rmtree_safe,
     subprocess_env,
 )
 from .skills import read_plugin_version
@@ -75,7 +79,7 @@ def _run_cmd(
 
 
 def _git_remote_head(repo_url: str, home: Path, timeout: int = 12) -> str:
-    git_bin = find_bin("git", home) or "git"
+    git_bin = find_bin("git", home) or shutil.which("git") or "git"
     proc = _run_cmd([git_bin, "ls-remote", repo_url, "HEAD"], home=home, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout).strip() or "git ls-remote failed")
@@ -128,7 +132,7 @@ def _check_single_source(
                 base["status"] = "missing"
                 base["message"] = f"Repo not found at {repo_path}"
                 return base
-            git_bin = find_bin("git", home) or "git"
+            git_bin = find_bin("git", home) or shutil.which("git") or "git"
             local_sha = (_run_cmd([git_bin, "-C", str(repo_path), "rev-parse", "HEAD"], home=home, timeout=10).stdout or "").strip()
             remote_url = (
                 _run_cmd([git_bin, "-C", str(repo_path), "remote", "get-url", "origin"], home=home, timeout=10).stdout
@@ -304,22 +308,19 @@ def _replace_dir_preserving_location(src_dir: Path, dst_path: Path) -> None:
     parent.mkdir(parents=True, exist_ok=True)
     tmp_dst = parent / f".{dst_path.name}.asm-tmp-{uuid.uuid4().hex[:8]}"
     old_dst = parent / f".{dst_path.name}.asm-old-{uuid.uuid4().hex[:8]}"
-    shutil.copytree(src_dir, tmp_dst, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    copytree_safe(src_dir, tmp_dst, ignore=shutil.ignore_patterns(".git"))
     try:
         if os.path.lexists(dst_path):
-            os.rename(dst_path, old_dst)
-        os.rename(tmp_dst, dst_path)
+            move_dir_safe(dst_path, old_dst)
+        move_dir_safe(tmp_dst, dst_path)
     except Exception:
         if os.path.lexists(old_dst) and not os.path.lexists(dst_path):
-            os.rename(old_dst, dst_path)
-        shutil.rmtree(tmp_dst, ignore_errors=True)
+            move_dir_safe(old_dst, dst_path)
+        rmtree_safe(tmp_dst, ignore_errors=True)
         raise
     else:
         if os.path.lexists(old_dst):
-            if old_dst.is_symlink():
-                os.unlink(old_dst)
-            else:
-                shutil.rmtree(old_dst, ignore_errors=True)
+            rmtree_safe(old_dst, ignore_errors=True)
 
 
 def _stream_cmd(
@@ -352,7 +353,7 @@ def _stream_cmd(
 
 
 def _clone_shallow(repo: str, dest: Path, log_fn: Callable[[str, str], None], home: Path) -> str:
-    git_bin = find_bin("git", home) or "git"
+    git_bin = find_bin("git", home) or shutil.which("git") or "git"
     code = _stream_cmd(
         [git_bin, "clone", "--depth", "1", "--single-branch", repo, str(dest)],
         log_fn,
@@ -421,7 +422,7 @@ def _update_single_source(
 
     if stype == "git-repo":
         repo_path = Path(os.path.expanduser(str(src["path"])))
-        git_bin = find_bin("git", home) or "git"
+        git_bin = find_bin("git", home) or shutil.which("git") or "git"
         code = _stream_cmd([git_bin, "-C", str(repo_path), "pull", "--ff-only"], log_fn, home=home, timeout=180)
         if code != 0:
             raise RuntimeError(f"git pull failed (exit {code})")
@@ -450,7 +451,7 @@ def _update_single_source(
                 if not agy_bin:
                     raise RuntimeError("`agy` CLI is not installed")
                 if stype == "git-caveman":
-                    node_bin = find_bin("node", home) or "node"
+                    node_bin = find_bin("node", home) or shutil.which("node") or "node"
                     code = _stream_cmd(
                         [node_bin, str(clone_dir / "installer" / "install.js"), "--only", "antigravity-cli", "--non-interactive"],
                         log_fn,
@@ -486,7 +487,7 @@ def _update_single_source(
                 "checked_at": _utc_now(),
             }
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            rmtree_safe(tmp_dir, ignore_errors=True)
         return
 
     if stype == "git-skill":
@@ -513,7 +514,7 @@ def _update_single_source(
                 "checked_at": _utc_now(),
             }
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            rmtree_safe(tmp_dir, ignore_errors=True)
         return
 
     if stype == "git-multi-skill":
@@ -541,14 +542,19 @@ def _update_single_source(
                 "checked_at": _utc_now(),
             }
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            rmtree_safe(tmp_dir, ignore_errors=True)
         return
 
     if stype == "npm-and-git-skill":
         npm_bin = find_bin("npm", home)
         if not npm_bin:
             raise RuntimeError("`npm` is not installed")
-        prefix = os.path.expanduser(str(src.get("npm_prefix") or (home / ".local")))
+        default_prefix = (
+            (Path(os.environ["APPDATA"]) / "npm" if os.environ.get("APPDATA", "").strip() else home / "AppData" / "Roaming" / "npm")
+            if is_windows()
+            else home / ".local"
+        )
+        prefix = os.path.expanduser(str(src.get("npm_prefix") or default_prefix))
         pkg = src["npm_package"]
         code = _stream_cmd([npm_bin, "install", "--prefix", prefix, "-g", pkg], log_fn, home=home, timeout=180)
         if code != 0:
@@ -566,7 +572,7 @@ def _update_single_source(
             log_fn("info", f"Updated {skill_name} ({loc_lbl}) at {dst_path}")
             state["commits"][sid] = sha
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            rmtree_safe(tmp_dir, ignore_errors=True)
 
         ff_bin = find_bin("ffmpeg-skill", home)
         ver = "updated"

@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import MAX_AUTO_BACKUPS, AppPaths
+from ..config import MAX_AUTO_BACKUPS, AppPaths, is_windows, rmtree_safe
 
 
 class AgentAdapter:
@@ -82,7 +82,7 @@ class AgentAdapter:
             suffix += 1
             dest = agent_backups / f"asm-{stamp}-{suffix}"
         dest.mkdir(parents=True, exist_ok=True)
-        if mode is not None:
+        if mode is not None and not is_windows():
             try:
                 dest.chmod(mode)
             except OSError:
@@ -99,7 +99,7 @@ class AgentAdapter:
         )
         while len(auto_backups) > MAX_AUTO_BACKUPS:
             oldest = auto_backups.pop(0)
-            shutil.rmtree(oldest, ignore_errors=True)
+            rmtree_safe(oldest, ignore_errors=True)
 
     @staticmethod
     def build_summary(

@@ -11,6 +11,7 @@ from typing import Any, Callable
 from ..config import (
     AppPaths,
     atomic_write_json,
+    copytree_safe,
     find_bin,
     read_json_safe,
     subprocess_env,
@@ -357,10 +358,9 @@ class AntigravityAdapter(AgentAdapter):
             (self.plugins_dir, "plugins"),
         ):
             if dir_path.is_dir():
-                shutil.copytree(
+                copytree_safe(
                     dir_path,
                     dest / name,
-                    symlinks=True,
                     ignore=shutil.ignore_patterns(".git"),
                 )
         self._prune_backups()

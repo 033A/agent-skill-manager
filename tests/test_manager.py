@@ -13,6 +13,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -20,7 +21,8 @@ if str(ROOT) not in sys.path:
 
 from core.adapters import AntigravityAdapter, ClaudeAdapter, CodexAdapter, list_agent_summaries
 from core.catalog import build_catalog_lookup, enrich_catalog_for_agent, load_catalog, lookup_catalog_entry
-from core.config import AppPaths, default_paths
+from core.config import AppPaths, atomic_write_json, default_paths, find_bin, rmtree_safe
+from core.launcher import find_windows_browser, open_browser
 from core.presets import (
     apply_presets,
     compute_preset_union,
@@ -458,10 +460,178 @@ class TestHttpServer(BaseIsolatedTestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 urllib.request.urlopen(bad_req, timeout=5)
             self.assertEqual(ctx.exception.code, 403)
+            ctx.exception.close()
         finally:
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+
+class TestWindowsSupport(BaseIsolatedTestCase):
+    def test_windows_appdata_paths_and_fallbacks(self) -> None:
+        with mock.patch("sys.platform", "win32"):
+            with mock.patch.dict(
+                os.environ,
+                {"APPDATA": r"C:\Users\demo\AppData\Roaming", "LOCALAPPDATA": r"C:\Users\demo\AppData\Local"},
+                clear=False,
+            ):
+                paths = default_paths(app_dir=ROOT)
+                self.assertEqual(
+                    paths.user_config_dir,
+                    Path(r"C:\Users\demo\AppData\Roaming") / "agent-skill-manager",
+                )
+                self.assertEqual(
+                    paths.user_state_dir,
+                    Path(r"C:\Users\demo\AppData\Local") / "agent-skill-manager",
+                )
+
+            # Fallback when env vars unset
+            clean_env = {k: v for k, v in os.environ.items() if k not in ("APPDATA", "LOCALAPPDATA")}
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                with mock.patch("pathlib.Path.home", return_value=self.home):
+                    fallback_paths = default_paths(app_dir=ROOT)
+                    self.assertEqual(
+                        fallback_paths.user_config_dir,
+                        self.home.resolve() / "AppData" / "Roaming" / "agent-skill-manager",
+                    )
+                    self.assertEqual(
+                        fallback_paths.user_state_dir,
+                        self.home.resolve() / "AppData" / "Local" / "agent-skill-manager",
+                    )
+
+            # Explicit home param uses AppData/Roaming and AppData/Local
+            explicit = default_paths(home=self.home, app_dir=ROOT)
+            self.assertEqual(
+                explicit.user_config_dir,
+                self.home.resolve() / "AppData" / "Roaming" / "agent-skill-manager",
+            )
+            self.assertEqual(
+                explicit.user_state_dir,
+                self.home.resolve() / "AppData" / "Local" / "agent-skill-manager",
+            )
+
+    def test_windows_skips_posix_chmod(self) -> None:
+        self.paths.claude_dir.mkdir(parents=True)
+        self.paths.claude_settings_file.write_text(json.dumps({"enabledPlugins": {}}), encoding="utf-8")
+        target_json = self.home / "win-test.json"
+        logs: list[tuple[str, str]] = []
+        with (
+            mock.patch("sys.platform", "win32"),
+            mock.patch("core.config.os.chmod") as mock_os_chmod,
+            mock.patch("pathlib.Path.chmod") as mock_path_chmod,
+        ):
+            atomic_write_json(target_json, {"ok": True}, mode=0o600)
+            mock_os_chmod.assert_not_called()
+            mock_path_chmod.assert_not_called()
+
+        with (
+            mock.patch("sys.platform", "win32"),
+            mock.patch("pathlib.Path.chmod") as mock_path_chmod,
+        ):
+            adapter = ClaudeAdapter(self.paths)
+            adapter.backup_config(lambda lvl, msg: logs.append((lvl, msg)))
+            mock_path_chmod.assert_not_called()
+        self.assertTrue(json.loads(target_json.read_text(encoding="utf-8"))["ok"])
+
+    def test_readonly_git_toggle_and_rmtree_safe(self) -> None:
+        skills_dir = self.paths.gemini_config_dir / "skills"
+        disabled_dir = self.paths.gemini_config_dir / "skills-disabled"
+        skill_dir = _write_skill(skills_dir, "ro-skill", "Skill with read-only git object")
+        git_obj_dir = skill_dir / ".git" / "objects" / "ab"
+        git_obj_dir.mkdir(parents=True)
+        ro_file = git_obj_dir / "cdef1234"
+        ro_file.write_text("readonly object", encoding="utf-8")
+        os.chmod(ro_file, stat.S_IREAD)
+
+        adapter = AntigravityAdapter(self.paths)
+        # Simulate os.replace raising OSError once to force fallback path
+        real_replace = os.replace
+        calls = {"count": 0}
+
+        def flaky_replace(src: os.PathLike[str] | str, dst: os.PathLike[str] | str) -> None:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise OSError("Simulated Windows rename failure")
+            real_replace(src, dst)
+
+        with (
+            mock.patch("sys.platform", "win32"),
+            mock.patch("core.config.os.replace", side_effect=flaky_replace),
+        ):
+            adapter.toggle_skill("ro-skill", False)
+
+        moved = disabled_dir / "ro-skill"
+        self.assertTrue(moved.is_dir())
+        self.assertTrue((moved / ".git" / "objects" / "ab" / "cdef1234").is_file())
+        self.assertFalse(skill_dir.exists())
+
+        # rmtree_safe clears read-only .git object cleanly
+        with mock.patch("sys.platform", "win32"):
+            rmtree_safe(moved)
+        self.assertFalse(moved.exists())
+
+    def test_windows_find_bin_resolves_cmd_shim(self) -> None:
+        shim = r"C:\Users\demo\AppData\Roaming\npm\codex.cmd"
+        with (
+            mock.patch("sys.platform", "win32"),
+            mock.patch("core.config.shutil.which", return_value=shim) as mock_which,
+        ):
+            resolved = find_bin("codex", self.home)
+        self.assertEqual(resolved, shim)
+        mock_which.assert_called_once_with("codex")
+
+    def test_windows_browser_detection_and_fallback(self) -> None:
+        edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+        chrome_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        url = "http://127.0.0.1:8742"
+        win_env = {
+            "ProgramFiles(x86)": r"C:\Program Files (x86)",
+            "ProgramFiles": r"C:\Program Files",
+            "LOCALAPPDATA": r"C:\Users\demo\AppData\Local",
+        }
+
+        with mock.patch("sys.platform", "win32"):
+            # Edge preferred via filesystem path
+            with (
+                mock.patch("core.launcher.shutil.which", return_value=None),
+                mock.patch("core.launcher.os.path.isfile", side_effect=lambda p: p == edge_path),
+                mock.patch("core.launcher.subprocess.Popen") as mock_popen,
+                mock.patch("core.launcher.webbrowser.open") as mock_wb,
+            ):
+                self.assertEqual(find_windows_browser(env=win_env), ("edge", edge_path))
+                mode = open_browser(url, paths=self.paths, env=win_env)
+                self.assertEqual(mode, "app-mode")
+                cmd = mock_popen.call_args[0][0]
+                self.assertEqual(cmd[0], edge_path)
+                self.assertIn(f"--app={url}", cmd)
+                self.assertTrue(any(arg.startswith("--user-data-dir=") for arg in cmd))
+                mock_wb.assert_not_called()
+
+            # Chrome fallback when Edge missing
+            with (
+                mock.patch("core.launcher.shutil.which", return_value=None),
+                mock.patch("core.launcher.os.path.isfile", side_effect=lambda p: p == chrome_path),
+                mock.patch("core.launcher.subprocess.Popen") as mock_popen,
+                mock.patch("core.launcher.webbrowser.open") as mock_wb,
+            ):
+                self.assertEqual(find_windows_browser(env=win_env), ("chrome", chrome_path))
+                mode = open_browser(url, paths=self.paths, env=win_env)
+                self.assertEqual(mode, "app-mode")
+                self.assertEqual(mock_popen.call_args[0][0], [chrome_path, f"--app={url}"])
+                mock_wb.assert_not_called()
+
+            # webbrowser.open fallback when neither Edge nor Chrome found
+            with (
+                mock.patch("core.launcher.shutil.which", return_value=None),
+                mock.patch("core.launcher.os.path.isfile", return_value=False),
+                mock.patch("core.launcher.subprocess.Popen") as mock_popen,
+                mock.patch("core.launcher.webbrowser.open") as mock_wb,
+            ):
+                self.assertIsNone(find_windows_browser(env=win_env))
+                mode = open_browser(url, paths=self.paths, env=win_env)
+                self.assertEqual(mode, "webbrowser")
+                mock_popen.assert_not_called()
+                mock_wb.assert_called_once_with(url)
 
 
 if __name__ == "__main__":
