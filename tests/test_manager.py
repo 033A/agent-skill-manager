@@ -411,8 +411,31 @@ class TestHttpServer(BaseIsolatedTestCase):
 
             health = get_json("/api/health")
             self.assertTrue(health["ok"])
-            agents = get_json("/api/agents")["agents"]
+            agents_resp = get_json("/api/agents")
+            agents = agents_resp["agents"]
             self.assertEqual([a["id"] for a in agents], ["antigravity", "codex", "claude"])
+            for entry in agents:
+                for key in ("id", "label", "detected", "summary"):
+                    self.assertIn(key, entry)
+            self.assertIn(agents_resp["default_agent"], [a["id"] for a in agents])
+
+            # Ensure static/app.js consumes /api/agents and reads a.id
+            app_js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+            self.assertIn('api("/api/agents")', app_js)
+            self.assertIn("a?.id", app_js)
+
+            # Explicit antigravity, missing, and empty ?agent= all return 200 OK with antigravity
+            for url in ("/api/state?agent=antigravity", "/api/state", "/api/state?agent="):
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(body["agent"], "antigravity")
+
+            # Literal 'undefined' agent is still rejected with 400
+            with self.assertRaises(urllib.error.HTTPError) as undef_ctx:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state?agent=undefined", timeout=5)
+            self.assertEqual(undef_ctx.exception.code, 400)
+            undef_ctx.exception.close()
 
             state = get_json("/api/state?agent=claude")
             self.assertEqual(state["agent"], "claude")

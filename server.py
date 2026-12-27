@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from core.adapters import get_adapter, list_agent_summaries
+from core.adapters import default_agent_id, get_adapter, list_agent_summaries
 from core.catalog import enrich_catalog_for_agent, load_catalog
 from core.config import (
     DEFAULT_PORT,
@@ -45,7 +45,8 @@ STATIC_TYPES = {
 
 def build_state(agent_id: str | None = None, paths: AppPaths | None = None) -> dict[str, Any]:
     resolved = paths or default_paths()
-    adapter = get_adapter(agent_id, resolved)
+    effective_agent = (agent_id or "").strip() if isinstance(agent_id, str) else ""
+    adapter = get_adapter(effective_agent or "antigravity", resolved)
     plugins = adapter.list_plugins()
     skills = adapter.list_skills()
     mcps = adapter.list_mcps()
@@ -78,7 +79,8 @@ def build_state(agent_id: str | None = None, paths: AppPaths | None = None) -> d
 
 def build_catalog(agent_id: str | None = None, paths: AppPaths | None = None) -> dict[str, Any]:
     resolved = paths or default_paths()
-    adapter = get_adapter(agent_id, resolved)
+    effective_agent = (agent_id or "").strip() if isinstance(agent_id, str) else ""
+    adapter = get_adapter(effective_agent or "antigravity", resolved)
     plugins = adapter.list_plugins()
     skills = adapter.list_skills()
     mcps = adapter.list_mcps()
@@ -208,9 +210,15 @@ def make_handler(bound_port: int, paths: AppPaths) -> type[BaseHTTPRequestHandle
             except (BrokenPipeError, ConnectionResetError):
                 return
 
-        def _query_agent(self, qs: dict[str, list[str]]) -> str | None:
+        def _query_agent(self, qs: dict[str, list[str]]) -> str:
             vals = qs.get("agent")
-            return vals[0] if vals and vals[0] else None
+            val = (vals[0] if vals else "").strip()
+            return val or "antigravity"
+
+        def _resolve_body_agent(self, body: dict[str, Any], qs: dict[str, list[str]]) -> str:
+            raw = body.get("agent")
+            cleaned = raw.strip() if isinstance(raw, str) else ""
+            return cleaned or self._query_agent(qs)
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
@@ -235,7 +243,12 @@ def make_handler(bound_port: int, paths: AppPaths) -> type[BaseHTTPRequestHandle
                     )
                     return
                 if path == "/api/agents":
-                    self._send_json({"agents": list_agent_summaries(paths)})
+                    self._send_json(
+                        {
+                            "agents": list_agent_summaries(paths),
+                            "default_agent": default_agent_id(paths),
+                        }
+                    )
                     return
                 if path == "/api/state":
                     self._send_json(build_state(agent_id, paths))
@@ -278,7 +291,7 @@ def make_handler(bound_port: int, paths: AppPaths) -> type[BaseHTTPRequestHandle
                     return
 
                 body = self._read_json()
-                agent_id = body.get("agent") or self._query_agent(qs)
+                agent_id = self._resolve_body_agent(body, qs)
 
                 if len(parts) == 4 and parts[0] == "api" and parts[1] == "plugins" and parts[3] == "toggle":
                     if "enabled" not in body or not isinstance(body["enabled"], bool):
@@ -404,7 +417,7 @@ def make_handler(bound_port: int, paths: AppPaths) -> type[BaseHTTPRequestHandle
                 parts = [p for p in path.split("/") if p]
                 if len(parts) == 3 and parts[0] == "api" and parts[1] == "presets":
                     body = self._read_json()
-                    agent_id = body.get("agent") or self._query_agent(qs)
+                    agent_id = self._resolve_body_agent(body, qs)
                     preset = update_preset(parts[2], body, paths)
                     self._send_json({"preset": preset, "state": build_state(agent_id, paths)})
                     return

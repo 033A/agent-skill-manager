@@ -25,8 +25,11 @@
     missing: "Missing",
   };
 
+  const SUPPORTED_AGENTS_FALLBACK = ["antigravity", "codex", "claude"];
+
   const state = {
-    agent: localStorage.getItem("asm_agent") || null,
+    agent: null,
+    validAgents: new Set(SUPPORTED_AGENTS_FALLBACK),
     app: null,
     catalog: null,
     sources: null,
@@ -90,15 +93,77 @@
     return data;
   }
 
+  function isValidAgentId(value) {
+    return (
+      typeof value === "string" &&
+      value.trim() !== "" &&
+      value !== "undefined" &&
+      value !== "null" &&
+      state.validAgents.has(value)
+    );
+  }
+
+  function persistAgent(agentId) {
+    if (isValidAgentId(agentId)) {
+      localStorage.setItem("asm_agent", agentId);
+    } else {
+      localStorage.removeItem("asm_agent");
+    }
+  }
+
   function agentQuery() {
-    return state.agent ? `?agent=${encodeURIComponent(state.agent)}` : "";
+    const active = isValidAgentId(state.agent) ? state.agent : "antigravity";
+    return `?agent=${encodeURIComponent(active)}`;
+  }
+
+  async function initAgent() {
+    try {
+      const data = await api("/api/agents");
+      const agents = Array.isArray(data?.agents) ? data.agents : [];
+      const ids = agents
+        .map((a) => a?.id)
+        .filter((id) => typeof id === "string" && id.trim() !== "");
+      if (ids.length > 0) {
+        state.validAgents = new Set(ids);
+      }
+
+      const stored = localStorage.getItem("asm_agent");
+      let chosen = null;
+      if (isValidAgentId(stored)) {
+        chosen = stored;
+      } else {
+        const firstDetected = agents.find((a) => a?.detected && isValidAgentId(a?.id));
+        if (firstDetected) {
+          chosen = firstDetected.id;
+        } else if (isValidAgentId(data?.default_agent)) {
+          chosen = data.default_agent;
+        } else if (isValidAgentId("antigravity")) {
+          chosen = "antigravity";
+        } else if (ids.length > 0) {
+          chosen = ids[0];
+        } else {
+          chosen = "antigravity";
+        }
+      }
+      state.agent = chosen;
+      persistAgent(chosen);
+    } catch {
+      const fallback = "antigravity";
+      state.agent = fallback;
+      persistAgent(fallback);
+    }
   }
 
   async function loadState() {
     const data = await api(`/api/state${agentQuery()}`);
     state.app = data;
-    state.agent = data.agent;
-    localStorage.setItem("asm_agent", data.agent);
+    if (isValidAgentId(data?.agent)) {
+      state.agent = data.agent;
+      persistAgent(data.agent);
+    } else if (!isValidAgentId(state.agent)) {
+      state.agent = "antigravity";
+      persistAgent("antigravity");
+    }
     renderAll();
     if (state.selectedPresets.size > 0) {
       refreshUnionPreview().catch(() => {});
@@ -118,9 +183,9 @@
   }
 
   async function switchAgent(agentId) {
-    if (!agentId || agentId === state.agent) return;
+    if (!isValidAgentId(agentId) || agentId === state.agent) return;
     state.agent = agentId;
-    localStorage.setItem("asm_agent", agentId);
+    persistAgent(agentId);
     state.expandedPlugins.clear();
     state.unionPreview = null;
     try {
@@ -1154,6 +1219,7 @@
   async function init() {
     wireEvents();
     try {
+      await initAgent();
       await Promise.all([loadState(), loadSources()]);
       await loadCatalog();
     } catch (err) {
